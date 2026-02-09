@@ -1,0 +1,9 @@
+[package]
+name = "pubsub"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1.49.0", features = ["full"] }
+log = "0.4"
+simple_logger = "5.1.0"
