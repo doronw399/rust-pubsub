@@ -15,11 +15,21 @@ pub type Error = Box<dyn std::error::Error>;
 
 type StdWeakSender<T> = Weak<StdMsgSender<T>>;
 
-pub type DataMessage = Arc<dyn Any + Send + Sync>;
-type ControlMessage = Box<dyn Any + Send>;
+struct ExecMsgSubscribe {
+    handle: Handle,
+    sub: Box<dyn Subscriber + Send>,
+    msg_types: Vec<TypeId>,
+}
+
+pub type DataMsg = Arc<dyn Any + Send + Sync>;
+enum ControlMsg {
+    Stop,
+    Subscribe(ExecMsgSubscribe)
+}
+
 enum Message {
-    Data(DataMessage),
-    Control(ControlMessage),
+    Data(DataMsg),
+    Control(ControlMsg),
 }
 
 #[derive(Clone)]
@@ -56,11 +66,11 @@ impl Sender {
             }
         }
     }
-    fn send_data(&self, msg: DataMessage) -> Result<(), Error> {
+    fn send_data(&self, msg: DataMsg) -> Result<(), Error> {
         self.send_msg(Message::Data(msg))
     }
-    fn send_control<M: 'static + Send>(&self, msg: M) -> Result<(), Error> {
-        self.send_msg(Message::Control(Box::new(msg)))
+    fn send_control(&self, msg: ControlMsg) -> Result<(), Error> {
+        self.send_msg(Message::Control(msg))
     }
 }
 
@@ -96,7 +106,7 @@ impl Router {
             s.push(sender);
         }
     }
-    pub fn publish_msg(&self, msg: DataMessage) {
+    pub fn publish_msg(&self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
         let guard = self.senders.read().unwrap();
         if let Some(senders) = guard.get(&msg_type) {
@@ -112,7 +122,7 @@ impl Router {
 }
 
 pub trait Subscriber {
-    fn notify(&mut self, msg: DataMessage);
+    fn notify(&mut self, msg: DataMsg);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -123,14 +133,6 @@ impl Handle {
         static COUNTER : AtomicU64 = AtomicU64::new(0);
         Self(COUNTER.fetch_add(1, Ordering::Relaxed))
     }
-}
-
-struct ExecMsgStop();
-
-struct ExecMsgSubscribe {
-    handle: Handle,
-    sub: Box<dyn Subscriber + Send>,
-    msg_types: Vec<TypeId>,
 }
 
 #[derive(Clone)]
@@ -163,17 +165,17 @@ impl ExecutorProxy {
 
         let handle = Handle::new();
         self.sender
-            .send_control(ExecMsgSubscribe {
+            .send_control(ControlMsg::Subscribe( ExecMsgSubscribe {
                 sub: subscriber,
                 handle,
                 msg_types,
-            })
+            }))
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
         handle
     }
     pub fn stop(&self) {
         self.sender
-            .send_control(ExecMsgStop())
+            .send_control(ControlMsg::Stop)
             .unwrap_or_else(|_| error!("Error sending Stop"));
     }
 }
@@ -215,7 +217,7 @@ impl ExecutorBase {
         mapped_handles.push(handle);
     }
     
-    fn notify(&mut self, msg: DataMessage) {
+    fn notify(&mut self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
         if let Some(handles) = self.msg_map.get(&msg_type) {
             for handle in handles {
@@ -268,13 +270,10 @@ impl SimpleExecutor {
         info!("Simple Executor has stopped");
     }
 
-    fn process_internal(&mut self, msg: ControlMessage) {
-        if msg.downcast_ref::<ExecMsgStop>().is_some() {
-            self.running = false;
-        } else if let Ok(m) = msg.downcast::<ExecMsgSubscribe>() {
-            self.base.subscribe(*m);
-        } else {
-            error!("Unknown Message");
+    fn process_internal(&mut self, msg: ControlMsg) {
+        match msg {
+            ControlMsg::Stop => { self.running = false },
+            ControlMsg::Subscribe(m) => { self.base.subscribe(m); },
         }
     }
 }
@@ -333,16 +332,13 @@ impl TokioExecutor {
             }).await;
         });
         //need to start tokio
-        info!("Simple Executor has stopped");
+        info!("Tokio Executor has stopped");
     }
     
-    fn process_internal(&mut self, msg: ControlMessage) {
-        if msg.downcast_ref::<ExecMsgStop>().is_some() {
-            self.running = false;
-        } else if let Ok(m) = msg.downcast::<ExecMsgSubscribe>() {
-            self.base.subscribe(*m);
-        } else {
-            error!("Unknown Message");
+    fn process_internal(&mut self, msg: ControlMsg) {
+        match msg {
+            ControlMsg::Stop => { self.running = false },
+            ControlMsg::Subscribe(m) => { self.base.subscribe(m); },
         }
     }
 }
