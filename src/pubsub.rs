@@ -1,11 +1,12 @@
 use log::{debug, error, info};
 use std::any::{Any, TypeId};
-use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver as StdMsgReceiver;
 use std::sync::mpsc::Sender as StdMsgSender;
 use std::sync::{Arc, RwLock, Weak};
+use std::thread::{ThreadId};
 use tokio::sync::mpsc::Sender as TokioSender;
 use tokio::sync::mpsc::WeakSender as TokioWeakSender;
 
@@ -116,6 +117,13 @@ pub trait Subscriber {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Handle(u64);
 
+impl Handle {
+    fn new() -> Handle {
+        static COUNTER : AtomicU64 = AtomicU64::new(0);
+        Self(COUNTER.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 struct ExecMsgStop();
 
 struct ExecMsgSubscribe {
@@ -124,14 +132,11 @@ struct ExecMsgSubscribe {
     msg_types: Vec<TypeId>,
 }
 
-thread_local! {
-    static MAX_HANDLE : Cell<u64> = const { Cell::new(0) };
-}
-
 #[derive(Clone)]
 pub struct ExecutorProxy {
     sender: Sender,
     router: Weak<Router>,
+    mythread: ThreadId,
 }
 
 impl ExecutorProxy {
@@ -139,6 +144,7 @@ impl ExecutorProxy {
         Self {
             sender,
             router,
+            mythread: std::thread::current().id(),
         }
     }
 
@@ -147,14 +153,14 @@ impl ExecutorProxy {
         subscriber: Box<dyn Subscriber + Send>,
         msg_types: Vec<TypeId>,
     ) -> Handle {
+        assert!(self.mythread == std::thread::current().id());
         if let Some(r) = self.router.upgrade() {
             for t in msg_types.iter() {
                 r.subscribe(*t, self.sender.clone());
             }
         }
 
-        let handle = Handle(MAX_HANDLE.get());
-        MAX_HANDLE.set(handle.0 + 1);
+        let handle = Handle::new();
         self.sender
             .send_control(ExecMsgSubscribe {
                 sub: subscriber,
@@ -169,10 +175,6 @@ impl ExecutorProxy {
             .send_control(ExecMsgStop())
             .unwrap_or_else(|_| error!("Error sending Stop"));
     }
-    //    fn subscribe<M: 'static>(&mut self, handle : Handle) {
-    //        let msg_type = TypeId::of::<M>;
-    //        self.do_subscribe(), handle)
-    //    }
 }
 
 struct ExecutorBase {
