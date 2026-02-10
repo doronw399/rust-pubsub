@@ -206,19 +206,6 @@ impl ExecutorBase {
         let mapped_handles = self.msg_map.entry(msg_type).or_default();
         mapped_handles.push(handle);
     }
-
-    fn notify(&mut self, msg: DataMessage) {
-        let msg_type = (*msg).type_id();
-        if let Some(handles) = self.msg_map.get(&msg_type) {
-            for handle in handles {
-                if let Some(sub) = self.subscribers.get_mut(handle) {
-                    sub.notify(msg.clone());
-                } else {
-                    error!("Missing subscriber. Something went wrong");
-                }
-            }
-        }
-    }
 }
 
 pub struct SimpleExecutor {
@@ -252,7 +239,7 @@ impl SimpleExecutor {
             && let Ok(msg) = self.receiver.recv()
         {
             match msg {
-                Message::Data(dm) => self.base.notify(dm),
+                Message::Data(dm) => self.notify(dm),
                 Message::Control(cm) => self.process_internal(cm),
             }
         }
@@ -263,6 +250,19 @@ impl SimpleExecutor {
         self.base.add_subscriber(msg.handle, msg.sub);
         for t in msg.msg_types {
             self.base.subscribe(t, msg.handle);
+        }
+    }
+
+    fn notify(&mut self, msg: DataMessage) {
+        let msg_type = (*msg).type_id();
+        if let Some(handles) = self.base.msg_map.get(&msg_type) {
+            for handle in handles {
+                if let Some(sub) = self.base.subscribers.get_mut(handle) {
+                    sub.notify(msg.clone());
+                } else {
+                    error!("Missing subscriber. Something went wrong");
+                }
+            }
         }
     }
 
