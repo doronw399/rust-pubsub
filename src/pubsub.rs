@@ -276,3 +276,51 @@ impl SimpleExecutor {
         }
     }
 }
+
+/*
+
+pub struct TokioExecutor {
+    base: ExecutorBase,
+    router: Weak<Router>,
+    sender: TokioMsgSender<Message>>,
+    receiver: TokioMsgReceiver<Message>,
+    runtime: tokio::RunTime;
+}
+
+impl TokioExecutor {
+    pub fn new(router: &Arc<Router>) -> SimpleExecutor {
+        let (sender, receiver) = tokio::sync::mpsc::channel::<Message>(100);
+        let runtime = tokio::Builder::new_cuurent_thread()
+            .build()
+            .unwrap();
+        TokioExecutor {
+            base: ExecutorBase::new(),
+            router: Arc::downgrade(router),
+            sender,
+            receiver,
+        }
+    }
+    
+    pub fn get_proxy(&self) -> ExecutorProxy {
+        ExecutorProxy::new(Sender::from_tokio(&self.sender), self.router.clone())
+    }
+
+    pub fn get_runtime_handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle()
+    }
+    
+    pub fn run(&mut self) {
+        info!("Tokio Executor has started");
+        let join = self.runtime.spawn 
+        while self.running
+            && let Ok(msg) = self.receiver.recv()
+        {
+            match msg {
+                Message::Data(dm) => self.base.notify(dm),
+                Message::Control(cm) => self.process_internal(cm),
+            }
+        }
+        info!("Simple Executor has stopped");
+    }
+}
+*/
