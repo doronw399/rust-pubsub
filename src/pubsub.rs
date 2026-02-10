@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender as StdMsgSender;
 use std::sync::{Arc, RwLock, Weak};
 use std::thread::{ThreadId};
 use tokio::sync::mpsc::Sender as TokioSender;
+use tokio::sync::mpsc::Receiver as TokioReceiver;
 use tokio::sync::mpsc::WeakSender as TokioWeakSender;
 
 pub type Error = Box<dyn std::error::Error>;
@@ -197,8 +198,15 @@ impl ExecutorBase {
             error!("The Handle already exists")
         }
     }
+    
+    fn subscribe(&mut self, msg: ExecMsgSubscribe) {
+        self.add_subscriber(msg.handle, msg.sub);
+        for t in msg.msg_types {
+            self.subscribe_one(t, msg.handle);
+        }
+    }
 
-    fn subscribe(&mut self, msg_type: TypeId, handle: Handle) {
+    fn subscribe_one(&mut self, msg_type: TypeId, handle: Handle) {
         if !self.subscribers.contains_key(&handle) {
             error!("use of bad handle {:?}", handle);
             return;
@@ -206,6 +214,20 @@ impl ExecutorBase {
         let mapped_handles = self.msg_map.entry(msg_type).or_default();
         mapped_handles.push(handle);
     }
+    
+    fn notify(&mut self, msg: DataMessage) {
+        let msg_type = (*msg).type_id();
+        if let Some(handles) = self.msg_map.get(&msg_type) {
+            for handle in handles {
+                if let Some(sub) = self.subscribers.get_mut(handle) {
+                    sub.notify(msg.clone());
+                } else {
+                    error!("Missing subscriber. Something went wrong");
+                }
+            }
+        }
+    }
+
 }
 
 pub struct SimpleExecutor {
@@ -217,7 +239,7 @@ pub struct SimpleExecutor {
 }
 
 impl SimpleExecutor {
-    pub fn new(router: &Arc<Router>) -> SimpleExecutor {
+    pub fn new(router: &Arc<Router>) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel::<Message>();
         SimpleExecutor {
             base: ExecutorBase::new(),
@@ -239,65 +261,49 @@ impl SimpleExecutor {
             && let Ok(msg) = self.receiver.recv()
         {
             match msg {
-                Message::Data(dm) => self.notify(dm),
+                Message::Data(dm) => self.base.notify(dm),
                 Message::Control(cm) => self.process_internal(cm),
             }
         }
         info!("Simple Executor has stopped");
     }
 
-    fn subscribe(&mut self, msg: ExecMsgSubscribe) {
-        self.base.add_subscriber(msg.handle, msg.sub);
-        for t in msg.msg_types {
-            self.base.subscribe(t, msg.handle);
-        }
-    }
-
-    fn notify(&mut self, msg: DataMessage) {
-        let msg_type = (*msg).type_id();
-        if let Some(handles) = self.base.msg_map.get(&msg_type) {
-            for handle in handles {
-                if let Some(sub) = self.base.subscribers.get_mut(handle) {
-                    sub.notify(msg.clone());
-                } else {
-                    error!("Missing subscriber. Something went wrong");
-                }
-            }
-        }
-    }
-
     fn process_internal(&mut self, msg: ControlMessage) {
         if msg.downcast_ref::<ExecMsgStop>().is_some() {
             self.running = false;
         } else if let Ok(m) = msg.downcast::<ExecMsgSubscribe>() {
-            self.subscribe(*m);
+            self.base.subscribe(*m);
         } else {
             error!("Unknown Message");
         }
     }
 }
 
-/*
-
 pub struct TokioExecutor {
     base: ExecutorBase,
     router: Weak<Router>,
-    sender: TokioMsgSender<Message>>,
-    receiver: TokioMsgReceiver<Message>,
-    runtime: tokio::RunTime;
+    sender: TokioSender<Message>,
+    receiver: TokioReceiver<Message>,
+    runtime: Option<tokio::runtime::Runtime>,
+    handle: tokio::runtime::Handle,
+    running: bool,
 }
 
 impl TokioExecutor {
-    pub fn new(router: &Arc<Router>) -> SimpleExecutor {
+    pub fn new(router: &Arc<Router>) -> Self {
         let (sender, receiver) = tokio::sync::mpsc::channel::<Message>(100);
-        let runtime = tokio::Builder::new_cuurent_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
+        let handle = runtime.handle().clone();
         TokioExecutor {
             base: ExecutorBase::new(),
             router: Arc::downgrade(router),
             sender,
             receiver,
+            runtime: Some(runtime),
+            handle,
+            running: false,
         }
     }
     
@@ -305,22 +311,39 @@ impl TokioExecutor {
         ExecutorProxy::new(Sender::from_tokio(&self.sender), self.router.clone())
     }
 
-    pub fn get_runtime_handle(&self) -> tokio::runtime::Handle {
-        self.runtime.handle()
+    pub fn get_runtime_handle(&self) -> &tokio::runtime::Handle {
+        &self.handle
     }
     
-    pub fn run(&mut self) {
+    pub fn run(mut self) {
         info!("Tokio Executor has started");
-        let join = self.runtime.spawn 
-        while self.running
-            && let Ok(msg) = self.receiver.recv()
-        {
-            match msg {
-                Message::Data(dm) => self.base.notify(dm),
-                Message::Control(cm) => self.process_internal(cm),
-            }
-        }
+        let local  = tokio::task::LocalSet::new();
+        self.running = true;
+        let rt = self.runtime.take().unwrap();
+        rt.block_on(async {
+            local.run_until( async move {
+                while self.running {
+                    if let Some(msg) = self.receiver.recv().await {
+                        match msg {
+                            Message::Data(dm) => self.base.notify(dm),
+                            Message::Control(cm) => self.process_internal(cm),
+                        }
+                    }
+                }
+            }).await;
+        });
+        //need to start tokio
         info!("Simple Executor has stopped");
     }
+    
+    fn process_internal(&mut self, msg: ControlMessage) {
+        if msg.downcast_ref::<ExecMsgStop>().is_some() {
+            self.running = false;
+        } else if let Ok(m) = msg.downcast::<ExecMsgSubscribe>() {
+            self.base.subscribe(*m);
+        } else {
+            error!("Unknown Message");
+        }
+    }
 }
-*/
+
