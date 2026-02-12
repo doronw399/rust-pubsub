@@ -401,6 +401,7 @@ impl TokioExecutor {
     pub fn new(router: &Arc<Router>) -> Self {
         let (sender, receiver) = tokio::sync::mpsc::channel::<Message>(100);
         let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
             .build()
             .unwrap();
         let handle = runtime.handle().clone();
