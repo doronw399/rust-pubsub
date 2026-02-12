@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use log::{debug, error, info};
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
@@ -6,17 +7,16 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver as StdMsgReceiver;
 use std::sync::mpsc::Sender as StdMsgSender;
 use std::sync::{Arc, RwLock, Weak};
-use std::thread::{ThreadId};
-use tokio::sync::mpsc::Sender as TokioSender;
+use std::thread::ThreadId;
 use tokio::sync::mpsc::Receiver as TokioReceiver;
+use tokio::sync::mpsc::Sender as TokioSender;
 use tokio::sync::mpsc::WeakSender as TokioWeakSender;
-use async_trait::async_trait;
 
 pub type Error = Box<dyn std::error::Error>;
 
 type StdWeakSender<T> = Weak<StdMsgSender<T>>;
 
-pub trait Subscriber : Send {
+pub trait Subscriber: Send {
     fn notify(&mut self, msg: DataMsg);
 }
 
@@ -27,7 +27,7 @@ struct ExecMsgSubscribe {
 }
 
 #[async_trait]
-pub trait SubscriberAsync : Send {
+pub trait SubscriberAsync: Send {
     async fn notify(&mut self, msg: DataMsg);
 }
 
@@ -143,7 +143,7 @@ pub struct Handle(u64);
 
 impl Handle {
     fn new() -> Handle {
-        static COUNTER : AtomicU64 = AtomicU64::new(0);
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         Self(COUNTER.fetch_add(1, Ordering::Relaxed))
     }
 }
@@ -178,7 +178,7 @@ impl ExecutorProxy {
 
         let handle = Handle::new();
         self.sender
-            .send_control(ControlMsg::Subscribe( ExecMsgSubscribe {
+            .send_control(ControlMsg::Subscribe(ExecMsgSubscribe {
                 sub: subscriber,
                 handle,
                 msg_types,
@@ -213,7 +213,7 @@ impl ExecutorBase {
             error!("The Handle already exists")
         }
     }
-    
+
     fn subscribe(&mut self, msg: ExecMsgSubscribe) {
         self.add_subscriber(msg.handle, msg.sub);
         for t in msg.msg_types {
@@ -229,7 +229,7 @@ impl ExecutorBase {
         let mapped_handles = self.msg_map.entry(msg_type).or_default();
         mapped_handles.push(handle);
     }
-    
+
     fn notify(&mut self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
         if let Some(handles) = self.msg_map.get(&msg_type) {
@@ -284,9 +284,13 @@ impl SimpleExecutor {
 
     fn process_internal(&mut self, msg: ControlMsg) {
         match msg {
-            ControlMsg::Stop => { self.running = false },
-            ControlMsg::Subscribe(m) => { self.base.subscribe(m); },
-            _ => { error!("Unexpected Message"); },
+            ControlMsg::Stop => self.running = false,
+            ControlMsg::Subscribe(m) => {
+                self.base.subscribe(m);
+            }
+            _ => {
+                error!("Unexpected Message");
+            }
         }
     }
 }
@@ -321,7 +325,7 @@ impl ExecutorProxyAsync {
 
         let handle = Handle::new();
         self.sender
-            .send_control(ControlMsg::SubscribeAsync( ExecMsgSubscribeAsync {
+            .send_control(ControlMsg::SubscribeAsync(ExecMsgSubscribeAsync {
                 sub: subscriber,
                 handle,
                 msg_types,
@@ -356,7 +360,7 @@ impl ExecutorBaseAsync {
             error!("The Handle already exists")
         }
     }
-    
+
     fn subscribe(&mut self, msg: ExecMsgSubscribeAsync) {
         self.add_subscriber(msg.handle, msg.sub);
         for t in msg.msg_types {
@@ -372,7 +376,7 @@ impl ExecutorBaseAsync {
         let mapped_handles = self.msg_map.entry(msg_type).or_default();
         mapped_handles.push(handle);
     }
-    
+
     async fn notify(&mut self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
         if let Some(handles) = self.msg_map.get(&msg_type) {
@@ -415,7 +419,7 @@ impl TokioExecutor {
             running: false,
         }
     }
-    
+
     pub fn get_proxy(&self) -> ExecutorProxyAsync {
         ExecutorProxyAsync::new(Sender::from_tokio(&self.sender), self.router.clone())
     }
@@ -423,34 +427,39 @@ impl TokioExecutor {
     pub fn get_runtime_handle(&self) -> &tokio::runtime::Handle {
         &self.handle
     }
-    
+
     pub fn run(mut self) {
         info!("Tokio Executor has started");
-        let local  = tokio::task::LocalSet::new();
+        let local = tokio::task::LocalSet::new();
         self.running = true;
         let rt = self.runtime.take().unwrap();
         rt.block_on(async {
-            local.run_until( async move {
-                while self.running {
-                    if let Some(msg) = self.receiver.recv().await {
-                        match msg {
-                            Message::Data(dm) => self.base.notify(dm).await,
-                            Message::Control(cm) => self.process_internal(cm),
+            local
+                .run_until(async move {
+                    while self.running {
+                        if let Some(msg) = self.receiver.recv().await {
+                            match msg {
+                                Message::Data(dm) => self.base.notify(dm).await,
+                                Message::Control(cm) => self.process_internal(cm),
+                            }
                         }
                     }
-                }
-            }).await;
+                })
+                .await;
         });
         //need to start tokio
         info!("Tokio Executor has stopped");
     }
-    
+
     fn process_internal(&mut self, msg: ControlMsg) {
         match msg {
-            ControlMsg::Stop => { self.running = false },
-            ControlMsg::SubscribeAsync(m) => { self.base.subscribe(m); },
-            _ => { error!("unexpected Message"); }
+            ControlMsg::Stop => self.running = false,
+            ControlMsg::SubscribeAsync(m) => {
+                self.base.subscribe(m);
+            }
+            _ => {
+                error!("unexpected Message");
+            }
         }
     }
 }
-

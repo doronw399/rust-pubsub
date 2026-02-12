@@ -1,10 +1,9 @@
-
-use std::any::TypeId;
-use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicI32, Ordering};
 use async_trait::async_trait;
-use tokio::io::{ AsyncWriteExt, AsyncReadExt};
 use pubsub::SubscriberAsync;
+use std::any::TypeId;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const NUM: i32 = 25;
 
@@ -25,9 +24,12 @@ struct SendMessageSubscriber {
 }
 
 impl SendMessageSubscriber {
-    fn new(handle: tokio::runtime::Handle, 
-            router: Arc<pubsub::Router>, socket: tokio::net::UnixStream) ->Self {
-        static COUNTER : AtomicI32 = AtomicI32::new(0);
+    fn new(
+        handle: tokio::runtime::Handle,
+        router: Arc<pubsub::Router>,
+        socket: tokio::net::UnixStream,
+    ) -> Self {
+        static COUNTER: AtomicI32 = AtomicI32::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let (mut read_half, write_half) = socket.into_split();
         let task = handle.spawn(async move {
@@ -43,27 +45,25 @@ impl SendMessageSubscriber {
         Self {
             id,
             handle,
-            socket : write_half,
-            task
+            socket: write_half,
+            task,
         }
     }
 }
 
 #[async_trait]
-impl pubsub::SubscriberAsync for SendMessageSubscriber  {
+impl pubsub::SubscriberAsync for SendMessageSubscriber {
     async fn notify(&mut self, msg: pubsub::DataMsg) {
         if let Some(m) = msg.downcast_ref::<SendMessage>() {
             println!("Received SendMessage {}", self.id);
-            self.socket.write_i32(m.num)
-                .await
-                .unwrap_or_default();
+            self.socket.write_i32(m.num).await.unwrap_or_default();
         }
     }
 }
 
 struct Completer {
-    exec_proxy : pubsub::ExecutorProxyAsync,
-    result : Arc<Mutex<Vec<Arc<MessageReceived>>>>
+    exec_proxy: pubsub::ExecutorProxyAsync,
+    result: Arc<Mutex<Vec<Arc<MessageReceived>>>>,
 }
 
 #[async_trait]
@@ -71,9 +71,7 @@ impl pubsub::SubscriberAsync for Completer {
     async fn notify(&mut self, msg: pubsub::DataMsg) {
         if let Ok(m) = msg.downcast::<MessageReceived>() {
             println!("Received MessageReceived from {}", m.id);
-            self.result.lock()
-                .unwrap()
-                .push(m.clone());
+            self.result.lock().unwrap().push(m.clone());
             self.exec_proxy.stop();
         }
     }
@@ -113,9 +111,8 @@ fn tokio_data() {
     router.publish(SendMessage { num: NUM });
     executor.run();
     let res = shared.lock().unwrap();
-    assert_eq!(res.len(),2);
-    assert_eq!((*res)[0].num,NUM);
-    assert_eq!((*res)[1].num,NUM);
+    assert_eq!(res.len(), 2);
+    assert_eq!((*res)[0].num, NUM);
+    assert_eq!((*res)[1].num, NUM);
     assert_ne!((*res)[0].id, (*res)[1].id);
 }
-

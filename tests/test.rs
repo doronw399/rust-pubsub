@@ -1,4 +1,3 @@
-
 use std::any::TypeId;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -6,7 +5,7 @@ use std::thread;
 const NUM: i32 = 25;
 
 pub struct MyMessage {
-    pub num: i32 
+    pub num: i32,
 }
 
 struct MySubscriber {
@@ -31,7 +30,7 @@ fn simple() {
     let exec_proxy = executor.get_proxy();
     let sub = Box::new(MySubscriber {
         exec_proxy: exec_proxy.clone(),
-        shared: shared.clone()
+        shared: shared.clone(),
     });
     exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]);
     router.publish(MyMessage { num: NUM });
@@ -47,10 +46,10 @@ fn threaded() {
     let exec_proxy = executor.get_proxy();
     let sub = Box::new(MySubscriber {
         exec_proxy: exec_proxy.clone(),
-        shared: shared.clone()
+        shared: shared.clone(),
     });
     exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]);
-    let join = thread::spawn( move || {
+    let join = thread::spawn(move || {
         router.publish(MyMessage { num: NUM });
     });
     executor.run();
@@ -91,4 +90,3 @@ fn tokio() {
     executor.run();
     assert!(*shared.lock().unwrap() == NUM);
 }
-
