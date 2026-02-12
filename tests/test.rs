@@ -58,13 +58,31 @@ fn threaded() {
     assert!(*shared.lock().unwrap() == NUM);
 }
 
+//----------------------------------------
+use async_trait::async_trait;
+
+struct MySubscriberAsync {
+    exec_proxy: pubsub::ExecutorProxyAsync,
+    shared: Arc<Mutex<i32>>,
+}
+
+#[async_trait]
+impl pubsub::SubscriberAsync for MySubscriberAsync {
+    async fn notify(&mut self, msg: pubsub::DataMsg) {
+        if let Some(m) = msg.downcast_ref::<MyMessage>() {
+            self.exec_proxy.stop();
+            *self.shared.lock().unwrap() = m.num;
+        }
+    }
+}
+
 #[test]
 fn tokio() {
     let router = pubsub::Router::new();
     let shared = Arc::new(Mutex::new(0));
     let executor = pubsub::TokioExecutor::new(&router);
     let exec_proxy = executor.get_proxy();
-    let sub = Box::new(MySubscriber {
+    let sub = Box::new(MySubscriberAsync {
         exec_proxy: exec_proxy.clone(),
         shared: shared.clone(),
     });
