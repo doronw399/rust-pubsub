@@ -62,7 +62,7 @@ impl pubsub::SubscriberAsync for SendMessageSubscriber {
 }
 
 struct Completer {
-    exec_proxy: pubsub::ExecutorProxyAsync,
+    exec_proxy: pubsub::ExecutorProxy<dyn SubscriberAsync>,
     result: Arc<Mutex<Vec<Arc<MessageReceived>>>>,
 }
 

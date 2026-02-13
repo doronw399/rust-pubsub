@@ -9,7 +9,7 @@ pub struct MyMessage {
 }
 
 struct MySubscriber {
-    exec_proxy: pubsub::ExecutorProxy,
+    exec_proxy: pubsub::ExecutorProxy<dyn pubsub::Subscriber>,
     shared: Arc<Mutex<i32>>,
 }
 
@@ -61,7 +61,7 @@ fn threaded() {
 use async_trait::async_trait;
 
 struct MySubscriberAsync {
-    exec_proxy: pubsub::ExecutorProxyAsync,
+    exec_proxy: pubsub::ExecutorProxy<dyn pubsub::SubscriberAsync>,
     shared: Arc<Mutex<i32>>,
 }
 

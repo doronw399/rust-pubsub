@@ -20,28 +20,22 @@ pub trait Subscriber: Send {
     fn notify(&mut self, msg: DataMsg);
 }
 
-struct ExecMsgSubscribe {
-    handle: Handle,
-    sub: Box<dyn Subscriber>,
-    msg_types: Vec<TypeId>,
-}
-
 #[async_trait]
 pub trait SubscriberAsync: Send {
     async fn notify(&mut self, msg: DataMsg);
 }
 
-struct ExecMsgSubscribeAsync {
+struct ExecMsgSubscribe<S : ?Sized> {
     handle: Handle,
-    sub: Box<dyn SubscriberAsync>,
+    sub: Box<S>,
     msg_types: Vec<TypeId>,
 }
 
 pub type DataMsg = Arc<dyn Any + Send + Sync>;
 enum ControlMsg {
     Stop,
-    Subscribe(ExecMsgSubscribe),
-    SubscribeAsync(ExecMsgSubscribeAsync),
+    Subscribe(ExecMsgSubscribe<dyn Subscriber>),
+    SubscribeAsync(ExecMsgSubscribe<dyn SubscriberAsync>),
 }
 
 enum Message {
@@ -148,25 +142,44 @@ impl Handle {
     }
 }
 
-#[derive(Clone)]
-pub struct ExecutorProxy {
+pub struct ExecutorProxy<S : ?Sized + 'static> {
     sender: Sender,
     router: Weak<Router>,
     mythread: ThreadId,
+    _type: std::marker::PhantomData<S>
 }
 
-impl ExecutorProxy {
-    fn new(sender: Sender, router: Weak<Router>) -> ExecutorProxy {
+impl <S: ?Sized + 'static> ExecutorProxy<S> {
+    fn new(sender: Sender, router: Weak<Router>) -> Self {
         Self {
             sender,
             router,
             mythread: std::thread::current().id(),
+            _type: std::marker::PhantomData,
         }
     }
+    pub fn stop(&self) {
+        self.sender
+            .send_control(ControlMsg::Stop)
+            .unwrap_or_else(|_| error!("Error sending Stop"));
+    }
+}
 
+impl <S: ?Sized + 'static> Clone for ExecutorProxy<S> {
+    fn clone(&self) -> Self {
+        Self {
+            sender: self.sender.clone(),
+            router: self.router.clone(),
+            mythread: self.mythread.clone(),
+            _type: std::marker::PhantomData
+        }
+    }
+}
+
+impl ExecutorProxy<dyn Subscriber> {
     pub fn subscribe(
         &self,
-        subscriber: Box<dyn Subscriber + Send>,
+        subscriber: Box<dyn Subscriber>,
         msg_types: Vec<TypeId>,
     ) -> Handle {
         assert!(self.mythread == std::thread::current().id());
@@ -178,35 +191,63 @@ impl ExecutorProxy {
 
         let handle = Handle::new();
         self.sender
-            .send_control(ControlMsg::Subscribe(ExecMsgSubscribe {
-                sub: subscriber,
-                handle,
-                msg_types,
-            }))
+            .send_control(self.make_control_message(subscriber, handle, msg_types))
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
         handle
     }
-    pub fn stop(&self) {
-        self.sender
-            .send_control(ControlMsg::Stop)
-            .unwrap_or_else(|_| error!("Error sending Stop"));
+    fn make_control_message(&self,
+         sub: Box<dyn Subscriber>, handle : Handle,msg_types: Vec<TypeId>) -> ControlMsg {
+        ControlMsg::Subscribe( ExecMsgSubscribe::<dyn Subscriber> {
+                sub,
+                handle,
+                msg_types,
+        })
     }
 }
 
-struct ExecutorBase {
-    subscribers: BTreeMap<Handle, Box<dyn Subscriber>>,
+impl ExecutorProxy<dyn SubscriberAsync> {
+    pub fn subscribe(
+        &self,
+        subscriber: Box<dyn SubscriberAsync>,
+        msg_types: Vec<TypeId>,
+    ) -> Handle {
+        assert!(self.mythread == std::thread::current().id());
+        if let Some(r) = self.router.upgrade() {
+            for t in msg_types.iter() {
+                r.subscribe(*t, self.sender.clone());
+            }
+        }
+
+        let handle = Handle::new();
+        self.sender
+            .send_control(self.make_control_message(subscriber, handle, msg_types))
+            .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
+        handle
+    }
+    fn make_control_message(&self,
+        sub: Box<dyn SubscriberAsync>, handle: Handle,msg_types: Vec<TypeId>) -> ControlMsg {
+        ControlMsg::SubscribeAsync(ExecMsgSubscribe::<dyn SubscriberAsync> {
+                sub,
+                handle,
+                msg_types,
+        })
+    }
+}
+
+struct ExecutorBase <S : ?Sized> {
+    subscribers: BTreeMap<Handle, Box<S>>,
     msg_map: BTreeMap<TypeId, Vec<Handle>>,
 }
 
-impl ExecutorBase {
+impl <S : ?Sized> ExecutorBase<S> {
     fn new() -> Self {
-        ExecutorBase {
+        Self {
             subscribers: BTreeMap::new(),
             msg_map: BTreeMap::new(),
         }
     }
 
-    fn add_subscriber(&mut self, handle: Handle, subscriber: Box<dyn Subscriber>) {
+    fn add_subscriber(&mut self, handle: Handle, subscriber: Box<S>) {
         if let std::collections::btree_map::Entry::Vacant(e) = self.subscribers.entry(handle) {
             e.insert(subscriber);
         } else {
@@ -214,7 +255,7 @@ impl ExecutorBase {
         }
     }
 
-    fn subscribe(&mut self, msg: ExecMsgSubscribe) {
+    fn subscribe(&mut self, msg: ExecMsgSubscribe<S>) {
         self.add_subscriber(msg.handle, msg.sub);
         for t in msg.msg_types {
             self.subscribe_one(t, msg.handle);
@@ -229,7 +270,9 @@ impl ExecutorBase {
         let mapped_handles = self.msg_map.entry(msg_type).or_default();
         mapped_handles.push(handle);
     }
+}
 
+impl ExecutorBase<dyn Subscriber> {
     fn notify(&mut self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
         if let Some(handles) = self.msg_map.get(&msg_type) {
@@ -244,8 +287,23 @@ impl ExecutorBase {
     }
 }
 
+impl ExecutorBase<dyn SubscriberAsync> {
+    async fn notify(&mut self, msg: DataMsg) {
+        let msg_type = (*msg).type_id();
+        if let Some(handles) = self.msg_map.get(&msg_type) {
+            for handle in handles {
+                if let Some(sub) = self.subscribers.get_mut(handle) {
+                    sub.notify(msg.clone()).await;
+                } else {
+                    error!("Missing subscriber. Something went wrong");
+                }
+            }
+        }
+    }
+}
+
 pub struct SimpleExecutor {
-    base: ExecutorBase,
+    base: ExecutorBase<dyn Subscriber>,
     router: Weak<Router>,
     sender: Arc<StdMsgSender<Message>>,
     receiver: StdMsgReceiver<Message>,
@@ -256,7 +314,7 @@ impl SimpleExecutor {
     pub fn new(router: &Arc<Router>) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel::<Message>();
         SimpleExecutor {
-            base: ExecutorBase::new(),
+            base: ExecutorBase::<dyn Subscriber>::new(),
             router: Arc::downgrade(router),
             sender: Arc::new(sender),
             receiver,
@@ -264,8 +322,8 @@ impl SimpleExecutor {
         }
     }
 
-    pub fn get_proxy(&self) -> ExecutorProxy {
-        ExecutorProxy::new(Sender::from_std(&self.sender), self.router.clone())
+    pub fn get_proxy(&self) -> ExecutorProxy<dyn Subscriber> {
+        ExecutorProxy::<dyn Subscriber>::new(Sender::from_std(&self.sender), self.router.clone())
     }
 
     pub fn run(&mut self) {
@@ -295,104 +353,8 @@ impl SimpleExecutor {
     }
 }
 
-#[derive(Clone)]
-pub struct ExecutorProxyAsync {
-    sender: Sender,
-    router: Weak<Router>,
-    mythread: ThreadId,
-}
-
-impl ExecutorProxyAsync {
-    fn new(sender: Sender, router: Weak<Router>) -> Self {
-        Self {
-            sender,
-            router,
-            mythread: std::thread::current().id(),
-        }
-    }
-
-    pub fn subscribe(
-        &self,
-        subscriber: Box<dyn SubscriberAsync>,
-        msg_types: Vec<TypeId>,
-    ) -> Handle {
-        assert!(self.mythread == std::thread::current().id());
-        if let Some(r) = self.router.upgrade() {
-            for t in msg_types.iter() {
-                r.subscribe(*t, self.sender.clone());
-            }
-        }
-
-        let handle = Handle::new();
-        self.sender
-            .send_control(ControlMsg::SubscribeAsync(ExecMsgSubscribeAsync {
-                sub: subscriber,
-                handle,
-                msg_types,
-            }))
-            .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
-        handle
-    }
-    pub fn stop(&self) {
-        self.sender
-            .send_control(ControlMsg::Stop)
-            .unwrap_or_else(|_| error!("Error sending Stop"));
-    }
-}
-
-struct ExecutorBaseAsync {
-    subscribers: BTreeMap<Handle, Box<dyn SubscriberAsync>>,
-    msg_map: BTreeMap<TypeId, Vec<Handle>>,
-}
-
-impl ExecutorBaseAsync {
-    fn new() -> Self {
-        Self {
-            subscribers: BTreeMap::new(),
-            msg_map: BTreeMap::new(),
-        }
-    }
-
-    fn add_subscriber(&mut self, handle: Handle, subscriber: Box<dyn SubscriberAsync>) {
-        if let std::collections::btree_map::Entry::Vacant(e) = self.subscribers.entry(handle) {
-            e.insert(subscriber);
-        } else {
-            error!("The Handle already exists")
-        }
-    }
-
-    fn subscribe(&mut self, msg: ExecMsgSubscribeAsync) {
-        self.add_subscriber(msg.handle, msg.sub);
-        for t in msg.msg_types {
-            self.subscribe_one(t, msg.handle);
-        }
-    }
-
-    fn subscribe_one(&mut self, msg_type: TypeId, handle: Handle) {
-        if !self.subscribers.contains_key(&handle) {
-            error!("use of bad handle {:?}", handle);
-            return;
-        }
-        let mapped_handles = self.msg_map.entry(msg_type).or_default();
-        mapped_handles.push(handle);
-    }
-
-    async fn notify(&mut self, msg: DataMsg) {
-        let msg_type = (*msg).type_id();
-        if let Some(handles) = self.msg_map.get(&msg_type) {
-            for handle in handles {
-                if let Some(sub) = self.subscribers.get_mut(handle) {
-                    sub.notify(msg.clone()).await;
-                } else {
-                    error!("Missing subscriber. Something went wrong");
-                }
-            }
-        }
-    }
-}
-
 pub struct TokioExecutor {
-    base: ExecutorBaseAsync,
+    base: ExecutorBase<dyn SubscriberAsync>,
     router: Weak<Router>,
     sender: TokioSender<Message>,
     receiver: TokioReceiver<Message>,
@@ -410,7 +372,7 @@ impl TokioExecutor {
             .unwrap();
         let handle = runtime.handle().clone();
         TokioExecutor {
-            base: ExecutorBaseAsync::new(),
+            base: ExecutorBase::<dyn SubscriberAsync>::new(),
             router: Arc::downgrade(router),
             sender,
             receiver,
@@ -420,8 +382,8 @@ impl TokioExecutor {
         }
     }
 
-    pub fn get_proxy(&self) -> ExecutorProxyAsync {
-        ExecutorProxyAsync::new(Sender::from_tokio(&self.sender), self.router.clone())
+    pub fn get_proxy(&self) -> ExecutorProxy<dyn SubscriberAsync> {
+        ExecutorProxy::<dyn SubscriberAsync>::new(Sender::from_tokio(&self.sender), self.router.clone())
     }
 
     pub fn get_runtime_handle(&self) -> &tokio::runtime::Handle {
