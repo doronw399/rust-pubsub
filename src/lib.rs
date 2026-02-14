@@ -210,20 +210,16 @@ impl ExecutorProxy<dyn Subscriber> {
                 r.subscribe(*t, self.sender.clone());
             }
         }
-
         let handle = Handle::new();
-        self.sender
-            .send_control(self.make_control_message(subscriber, handle, msg_types))
-            .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
-        handle
-    }
-    fn make_control_message(&self,
-         sub: Box<dyn Subscriber>, handle : Handle,msg_types: Vec<TypeId>) -> ControlMsg {
-        ControlMsg::Subscribe( ExecMsgSubscribe::<dyn Subscriber> {
-                sub,
+        let msg = ControlMsg::Subscribe( ExecMsgSubscribe::<dyn Subscriber> {
+                sub: subscriber,
                 handle,
                 msg_types,
-        })
+        });
+        self.sender
+            .send_control(msg)
+            .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
+        handle
     }
 }
 
@@ -239,20 +235,16 @@ impl ExecutorProxy<dyn SubscriberAsync> {
                 r.subscribe(*t, self.sender.clone());
             }
         }
-
         let handle = Handle::new();
-        self.sender
-            .send_control(self.make_control_message(subscriber, handle, msg_types))
-            .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
-        handle
-    }
-    fn make_control_message(&self,
-        sub: Box<dyn SubscriberAsync>, handle: Handle,msg_types: Vec<TypeId>) -> ControlMsg {
-        ControlMsg::SubscribeAsync(ExecMsgSubscribe::<dyn SubscriberAsync> {
-                sub,
+        let msg = ControlMsg::SubscribeAsync( ExecMsgSubscribe::<dyn SubscriberAsync> {
+                sub: subscriber,
                 handle,
                 msg_types,
-        })
+        });
+        self.sender
+            .send_control(msg)
+            .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
+        handle
     }
 }
 
