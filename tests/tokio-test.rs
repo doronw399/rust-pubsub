@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use pubsub::SubscriberAsync;
 use std::any::TypeId;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,9 +17,7 @@ struct MessageReceived {
 
 struct SendMessageSubscriber {
     id: i32,
-    handle: tokio::runtime::Handle,
     socket: tokio::net::unix::OwnedWriteHalf,
-    task: tokio::task::JoinHandle<()>,
 }
 
 impl SendMessageSubscriber {
@@ -32,7 +29,7 @@ impl SendMessageSubscriber {
         static COUNTER: AtomicI32 = AtomicI32::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let (mut read_half, write_half) = socket.into_split();
-        let task = handle.spawn(async move {
+        handle.spawn(async move {
             loop {
                 if let Ok(val) = read_half.read_i32().await {
                     println!("Received Message Through Pipe {}", id);
@@ -44,9 +41,7 @@ impl SendMessageSubscriber {
         });
         Self {
             id,
-            handle,
             socket: write_half,
-            task,
         }
     }
 }
@@ -62,7 +57,7 @@ impl pubsub::SubscriberAsync for SendMessageSubscriber {
 }
 
 struct Completer {
-    exec_proxy: pubsub::ExecutorProxy<dyn SubscriberAsync>,
+    exec_proxy: pubsub::AsyncExecutorProxy,
     result: Arc<Mutex<Vec<Arc<MessageReceived>>>>,
 }
 
@@ -71,8 +66,11 @@ impl pubsub::SubscriberAsync for Completer {
     async fn notify(&mut self, msg: pubsub::DataMsg) {
         if let Ok(m) = msg.downcast::<MessageReceived>() {
             println!("Received MessageReceived from {}", m.id);
-            self.result.lock().unwrap().push(m.clone());
-            self.exec_proxy.stop();
+            let mut v = self.result.lock().unwrap();
+            v.push(m.clone());
+            if v.len() == 2 {
+                self.exec_proxy.stop();
+            }
         }
     }
 }
@@ -83,8 +81,8 @@ fn tokio_data() {
     let shared = Arc::new(Mutex::new(Vec::new()));
     let executor = pubsub::TokioExecutor::new(&router);
     let exec_proxy = executor.get_proxy();
-    let runtime = executor.get_runtime_handle();
-    let (sub1, sub2) = runtime.block_on(async {
+    let runtime = executor.get_runtime_handle().clone();
+    executor.run(async || {
         let (sock1, sock2) = tokio::net::UnixStream::pair()
             .expect("Failed to create UnixStream pair - ensure IO driver is enabled");
 
@@ -98,18 +96,15 @@ fn tokio_data() {
             router.clone(),
             sock2,
         ));
-        (sub1, sub2)
+        let comp = Box::new(Completer {
+            exec_proxy: exec_proxy.clone(),
+            result: shared.clone(),
+        });
+        exec_proxy.subscribe(sub1, vec![TypeId::of::<SendMessage>()]);
+        exec_proxy.subscribe(sub2, vec![TypeId::of::<SendMessage>()]);
+        exec_proxy.subscribe(comp, vec![TypeId::of::<MessageReceived>()]);
+        router.publish(SendMessage { num: NUM });
     });
-    let comp = Box::new(Completer {
-        exec_proxy: exec_proxy.clone(),
-        result: shared.clone(),
-    });
-
-    exec_proxy.subscribe(sub1, vec![TypeId::of::<SendMessage>()]);
-    exec_proxy.subscribe(sub2, vec![TypeId::of::<SendMessage>()]);
-    exec_proxy.subscribe(comp, vec![TypeId::of::<MessageReceived>()]);
-    router.publish(SendMessage { num: NUM });
-    executor.run();
     let res = shared.lock().unwrap();
     assert_eq!(res.len(), 2);
     assert_eq!((*res)[0].num, NUM);

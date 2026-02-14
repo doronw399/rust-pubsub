@@ -81,12 +81,13 @@ fn tokio() {
     let shared = Arc::new(Mutex::new(0));
     let executor = pubsub::TokioExecutor::new(&router);
     let exec_proxy = executor.get_proxy();
-    let sub = Box::new(MySubscriberAsync {
-        exec_proxy: exec_proxy.clone(),
-        shared: shared.clone(),
+    executor.run(async || {
+        let sub = Box::new(MySubscriberAsync {
+            exec_proxy: exec_proxy.clone(),
+            shared: shared.clone(),
+        });
+        exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]);
+        router.publish(MyMessage { num: NUM });
     });
-    exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]);
-    router.publish(MyMessage { num: NUM });
-    executor.run();
     assert!(*shared.lock().unwrap() == NUM);
 }

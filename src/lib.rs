@@ -117,6 +117,25 @@ impl Router {
             s.push(sender);
         }
     }
+    fn unsubscribe(&self, msg_type: TypeId,sender: Sender) {
+        let mut guard = self.senders.write().unwrap();
+        let del = if let Some(s) = guard.get_mut(&msg_type) {
+            s.retain(|item| *item != sender);
+            s.len() == 0
+        } else { false };
+        if del {
+            guard.remove(&msg_type);
+        }
+    }
+    
+    fn remove_sender(&self, sender: Sender) {
+        let mut guard = self.senders.write().unwrap();
+        for (_msg_type, senders) in guard.iter_mut() {
+            senders.retain(|item| *item != sender)
+        }
+        guard.retain(|_key, value|value.len() > 0);
+    }
+
     pub fn publish_msg(&self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
         let guard = self.senders.read().unwrap();
@@ -148,6 +167,9 @@ pub struct ExecutorProxy<S : ?Sized + 'static> {
     mythread: ThreadId,
     _type: std::marker::PhantomData<S>
 }
+
+pub type SyncExecutorProxy = ExecutorProxy<dyn Subscriber>;
+pub type AsyncExecutorProxy = ExecutorProxy<dyn SubscriberAsync>;
 
 impl <S: ?Sized + 'static> ExecutorProxy<S> {
     fn new(sender: Sender, router: Weak<Router>) -> Self {
@@ -390,25 +412,25 @@ impl TokioExecutor {
         &self.handle
     }
 
-    pub fn run(mut self) {
+    pub fn run(mut self, startup: impl AsyncFn()) {
         info!("Tokio Executor has started");
         let local = tokio::task::LocalSet::new();
         self.running = true;
         let rt = self.runtime.take().unwrap();
         rt.block_on(async {
-            local
-                .run_until(async move {
-                    while self.running {
-                        if let Some(msg) = self.receiver.recv().await {
-                            match msg {
-                                Message::Data(dm) => self.base.notify(dm).await,
-                                Message::Control(cm) => self.process_internal(cm),
-                            }
+            startup().await;
+            local.run_until(async move {
+                while self.running {
+                    if let Some(msg) = self.receiver.recv().await {
+                        match msg {
+                            Message::Data(dm) => self.base.notify(dm).await,
+                            Message::Control(cm) => self.process_internal(cm),
                         }
                     }
-                })
-                .await;
-        });
+                }
+            })
+            .await;
+            });
         //need to start tokio
         info!("Tokio Executor has stopped");
     }
