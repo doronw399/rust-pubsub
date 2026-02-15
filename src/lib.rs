@@ -251,13 +251,17 @@ impl ExecutorProxy<dyn SubscriberAsync> {
 struct ExecutorBase <S : ?Sized> {
     subscribers: BTreeMap<Handle, Box<S>>,
     msg_map: BTreeMap<TypeId, Vec<Handle>>,
+    router: Weak<Router>,
+    sender: Sender,
 }
 
 impl <S : ?Sized> ExecutorBase<S> {
-    fn new() -> Self {
+    fn new(router: &Arc<Router>, sender: Sender) -> Self {
         Self {
             subscribers: BTreeMap::new(),
             msg_map: BTreeMap::new(),
+            router: Arc::downgrade(router),
+            sender
         }
     }
 
@@ -267,6 +271,10 @@ impl <S : ?Sized> ExecutorBase<S> {
         } else {
             error!("The Handle already exists")
         }
+    }
+    
+    pub fn get_proxy(&self) -> ExecutorProxy<S> {
+        ExecutorProxy::<S>::new(self.sender.clone(), self.router.clone())
     }
 
     fn subscribe(&mut self, msg: ExecMsgSubscribe<S>) {
@@ -318,26 +326,26 @@ impl ExecutorBase<dyn SubscriberAsync> {
 
 pub struct SimpleExecutor {
     base: ExecutorBase<dyn Subscriber>,
-    router: Weak<Router>,
-    sender: Arc<StdMsgSender<Message>>,
     receiver: StdMsgReceiver<Message>,
+    _sender: Arc<StdMsgSender<Message>>,
     running: bool,
+
 }
 
 impl SimpleExecutor {
     pub fn new(router: &Arc<Router>) -> Self {
         let (sender, receiver) = std::sync::mpsc::channel::<Message>();
+        let arc_sender = Arc::new(sender);
         SimpleExecutor {
-            base: ExecutorBase::<dyn Subscriber>::new(),
-            router: Arc::downgrade(router),
-            sender: Arc::new(sender),
+            base: ExecutorBase::<dyn Subscriber>::new(router, 
+                      Sender::from_std(&arc_sender)),
             receiver,
+            _sender: arc_sender,
             running: false,
         }
     }
-
     pub fn get_proxy(&self) -> ExecutorProxy<dyn Subscriber> {
-        ExecutorProxy::<dyn Subscriber>::new(Sender::from_std(&self.sender), self.router.clone())
+        self.base.get_proxy()
     }
 
     pub fn run(&mut self) {
@@ -369,11 +377,10 @@ impl SimpleExecutor {
 
 pub struct TokioExecutor {
     base: ExecutorBase<dyn SubscriberAsync>,
-    router: Weak<Router>,
-    sender: TokioSender<Message>,
     receiver: TokioReceiver<Message>,
     runtime: Option<tokio::runtime::Runtime>,
     handle: tokio::runtime::Handle,
+    _sender: TokioSender<Message>,
     running: bool,
 }
 
@@ -386,18 +393,18 @@ impl TokioExecutor {
             .unwrap();
         let handle = runtime.handle().clone();
         TokioExecutor {
-            base: ExecutorBase::<dyn SubscriberAsync>::new(),
-            router: Arc::downgrade(router),
-            sender,
+            base: ExecutorBase::<dyn SubscriberAsync>::new(router, 
+                      Sender::from_tokio(&sender)),
             receiver,
             runtime: Some(runtime),
             handle,
+            _sender : sender,
             running: false,
         }
     }
-
+    
     pub fn get_proxy(&self) -> ExecutorProxy<dyn SubscriberAsync> {
-        ExecutorProxy::<dyn SubscriberAsync>::new(Sender::from_tokio(&self.sender), self.router.clone())
+        self.base.get_proxy()
     }
 
     pub fn get_runtime_handle(&self) -> &tokio::runtime::Handle {
