@@ -31,11 +31,16 @@ struct ExecMsgSubscribe<S: ?Sized> {
     msg_types: Vec<TypeId>,
 }
 
+struct ExecMsgUnsubscribe {
+    handle: Handle,
+}
+
 pub type DataMsg = Arc<dyn Any + Send + Sync>;
 enum ControlMsg {
     Stop,
     Subscribe(ExecMsgSubscribe<dyn Subscriber>),
     SubscribeAsync(ExecMsgSubscribe<dyn SubscriberAsync>),
+    Unsubscribe(ExecMsgUnsubscribe),
 }
 
 enum Message {
@@ -117,10 +122,10 @@ impl Router {
             s.push(sender);
         }
     }
-    fn unsubscribe(&self, msg_type: TypeId, sender: Sender) {
+    fn unsubscribe(&self, msg_type: &TypeId, sender: &Sender) {
         let mut guard = self.senders.write().unwrap();
         let del = if let Some(s) = guard.get_mut(&msg_type) {
-            s.retain(|item| *item != sender);
+            s.retain(|item| item != sender);
             s.is_empty()
         } else {
             false
@@ -130,10 +135,10 @@ impl Router {
         }
     }
 
-    fn remove_sender(&self, sender: Sender) {
+    fn remove_sender(&self, sender: &Sender) {
         let mut guard = self.senders.write().unwrap();
         for (_msg_type, senders) in guard.iter_mut() {
-            senders.retain(|item| *item != sender)
+            senders.retain(|item| item != sender)
         }
         guard.retain(|_key, value| !value.is_empty());
     }
@@ -186,6 +191,15 @@ impl<S: ?Sized + 'static> ExecutorProxy<S> {
         self.sender
             .send_control(ControlMsg::Stop)
             .unwrap_or_else(|_| error!("Error sending Stop"));
+    }
+    pub fn unsubscribe(&self, handle: Handle) {
+        assert!(self.mythread == std::thread::current().id());
+        let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe {
+            handle,
+        });
+        self.sender
+            .send_control(msg)
+            .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
     }
 }
 
@@ -274,6 +288,19 @@ impl<S: ?Sized> ExecutorBase<S> {
     pub fn get_proxy(&self) -> ExecutorProxy<S> {
         ExecutorProxy::<S>::new(self.sender.clone(), self.router.clone())
     }
+    
+    fn unsubscribe(&mut self, msg: ExecMsgUnsubscribe) {
+        for (msg_type, handles) in self.msg_map.iter_mut() {
+            if handles.contains(&msg.handle) {
+                if let Some(r) = self.router.upgrade() {
+                    r.unsubscribe(msg_type, &self.sender);
+                }
+                handles.retain(|&item|item != msg.handle);
+            }
+        }
+        self.subscribers.remove(&msg.handle);
+        self.msg_map.retain(|_key, handles| !handles.is_empty());
+    }
 
     fn subscribe(&mut self, msg: ExecMsgSubscribe<S>) {
         self.add_subscriber(msg.handle, msg.sub);
@@ -289,6 +316,14 @@ impl<S: ?Sized> ExecutorBase<S> {
         }
         let mapped_handles = self.msg_map.entry(msg_type).or_default();
         mapped_handles.push(handle);
+    }
+}
+
+impl<S: ?Sized> Drop for ExecutorBase<S> {
+    fn drop(&mut self) {
+        if let Some(r) = self.router.upgrade() {
+            r.remove_sender(&self.sender);
+        }
     }
 }
 
@@ -361,9 +396,8 @@ impl SimpleExecutor {
     fn process_internal(&mut self, msg: ControlMsg) {
         match msg {
             ControlMsg::Stop => self.running = false,
-            ControlMsg::Subscribe(m) => {
-                self.base.subscribe(m);
-            }
+            ControlMsg::Subscribe(m) => self.base.subscribe(m),
+            ControlMsg::Unsubscribe(m) => self.base.unsubscribe(m),
             _ => {
                 error!("Unexpected Message");
             }
@@ -433,9 +467,8 @@ impl TokioExecutor {
     fn process_internal(&mut self, msg: ControlMsg) {
         match msg {
             ControlMsg::Stop => self.running = false,
-            ControlMsg::SubscribeAsync(m) => {
-                self.base.subscribe(m);
-            }
+            ControlMsg::SubscribeAsync(m) => self.base.subscribe(m),
+            ControlMsg::Unsubscribe(m) => self.base.unsubscribe(m),
             _ => {
                 error!("unexpected Message");
             }
