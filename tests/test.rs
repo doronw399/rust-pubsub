@@ -35,7 +35,7 @@ fn simple() {
     exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]);
     router.publish(MyMessage { num: NUM });
     executor.run();
-    assert_eq!(*shared.lock().unwrap(),NUM);
+    assert_eq!(*shared.lock().unwrap(), NUM);
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn threaded() {
     });
     executor.run();
     join.join().unwrap();
-    assert_eq!(*shared.lock().unwrap(),NUM);
+    assert_eq!(*shared.lock().unwrap(), NUM);
 }
 
 //----------------------------------------
@@ -89,5 +89,5 @@ fn tokio() {
         exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]);
         router.publish(MyMessage { num: NUM });
     });
-    assert_eq!(*shared.lock().unwrap(),NUM);
+    assert_eq!(*shared.lock().unwrap(), NUM);
 }

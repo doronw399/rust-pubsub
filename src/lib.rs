@@ -25,7 +25,7 @@ pub trait SubscriberAsync: Send {
     async fn notify(&mut self, msg: DataMsg);
 }
 
-struct ExecMsgSubscribe<S : ?Sized> {
+struct ExecMsgSubscribe<S: ?Sized> {
     handle: Handle,
     sub: Box<S>,
     msg_types: Vec<TypeId>,
@@ -117,23 +117,25 @@ impl Router {
             s.push(sender);
         }
     }
-    fn unsubscribe(&self, msg_type: TypeId,sender: Sender) {
+    fn unsubscribe(&self, msg_type: TypeId, sender: Sender) {
         let mut guard = self.senders.write().unwrap();
         let del = if let Some(s) = guard.get_mut(&msg_type) {
             s.retain(|item| *item != sender);
-            s.len() == 0
-        } else { false };
+            s.is_empty()
+        } else {
+            false
+        };
         if del {
             guard.remove(&msg_type);
         }
     }
-    
+
     fn remove_sender(&self, sender: Sender) {
         let mut guard = self.senders.write().unwrap();
         for (_msg_type, senders) in guard.iter_mut() {
             senders.retain(|item| *item != sender)
         }
-        guard.retain(|_key, value|value.len() > 0);
+        guard.retain(|_key, value| !value.is_empty());
     }
 
     pub fn publish_msg(&self, msg: DataMsg) {
@@ -161,17 +163,17 @@ impl Handle {
     }
 }
 
-pub struct ExecutorProxy<S : ?Sized + 'static> {
+pub struct ExecutorProxy<S: ?Sized + 'static> {
     sender: Sender,
     router: Weak<Router>,
     mythread: ThreadId,
-    _type: std::marker::PhantomData<S>
+    _type: std::marker::PhantomData<S>,
 }
 
 pub type SyncExecutorProxy = ExecutorProxy<dyn Subscriber>;
 pub type AsyncExecutorProxy = ExecutorProxy<dyn SubscriberAsync>;
 
-impl <S: ?Sized + 'static> ExecutorProxy<S> {
+impl<S: ?Sized + 'static> ExecutorProxy<S> {
     fn new(sender: Sender, router: Weak<Router>) -> Self {
         Self {
             sender,
@@ -187,23 +189,19 @@ impl <S: ?Sized + 'static> ExecutorProxy<S> {
     }
 }
 
-impl <S: ?Sized + 'static> Clone for ExecutorProxy<S> {
+impl<S: ?Sized + 'static> Clone for ExecutorProxy<S> {
     fn clone(&self) -> Self {
         Self {
             sender: self.sender.clone(),
             router: self.router.clone(),
-            mythread: self.mythread.clone(),
-            _type: std::marker::PhantomData
+            mythread: self.mythread,
+            _type: std::marker::PhantomData,
         }
     }
 }
 
 impl ExecutorProxy<dyn Subscriber> {
-    pub fn subscribe(
-        &self,
-        subscriber: Box<dyn Subscriber>,
-        msg_types: Vec<TypeId>,
-    ) -> Handle {
+    pub fn subscribe(&self, subscriber: Box<dyn Subscriber>, msg_types: Vec<TypeId>) -> Handle {
         assert!(self.mythread == std::thread::current().id());
         if let Some(r) = self.router.upgrade() {
             for t in msg_types.iter() {
@@ -211,10 +209,10 @@ impl ExecutorProxy<dyn Subscriber> {
             }
         }
         let handle = Handle::new();
-        let msg = ControlMsg::Subscribe( ExecMsgSubscribe::<dyn Subscriber> {
-                sub: subscriber,
-                handle,
-                msg_types,
+        let msg = ControlMsg::Subscribe(ExecMsgSubscribe::<dyn Subscriber> {
+            sub: subscriber,
+            handle,
+            msg_types,
         });
         self.sender
             .send_control(msg)
@@ -236,10 +234,10 @@ impl ExecutorProxy<dyn SubscriberAsync> {
             }
         }
         let handle = Handle::new();
-        let msg = ControlMsg::SubscribeAsync( ExecMsgSubscribe::<dyn SubscriberAsync> {
-                sub: subscriber,
-                handle,
-                msg_types,
+        let msg = ControlMsg::SubscribeAsync(ExecMsgSubscribe::<dyn SubscriberAsync> {
+            sub: subscriber,
+            handle,
+            msg_types,
         });
         self.sender
             .send_control(msg)
@@ -248,20 +246,20 @@ impl ExecutorProxy<dyn SubscriberAsync> {
     }
 }
 
-struct ExecutorBase <S : ?Sized> {
+struct ExecutorBase<S: ?Sized> {
     subscribers: BTreeMap<Handle, Box<S>>,
     msg_map: BTreeMap<TypeId, Vec<Handle>>,
     router: Weak<Router>,
     sender: Sender,
 }
 
-impl <S : ?Sized> ExecutorBase<S> {
+impl<S: ?Sized> ExecutorBase<S> {
     fn new(router: &Arc<Router>, sender: Sender) -> Self {
         Self {
             subscribers: BTreeMap::new(),
             msg_map: BTreeMap::new(),
             router: Arc::downgrade(router),
-            sender
+            sender,
         }
     }
 
@@ -272,7 +270,7 @@ impl <S : ?Sized> ExecutorBase<S> {
             error!("The Handle already exists")
         }
     }
-    
+
     pub fn get_proxy(&self) -> ExecutorProxy<S> {
         ExecutorProxy::<S>::new(self.sender.clone(), self.router.clone())
     }
@@ -329,7 +327,6 @@ pub struct SimpleExecutor {
     receiver: StdMsgReceiver<Message>,
     _sender: Arc<StdMsgSender<Message>>,
     running: bool,
-
 }
 
 impl SimpleExecutor {
@@ -337,8 +334,7 @@ impl SimpleExecutor {
         let (sender, receiver) = std::sync::mpsc::channel::<Message>();
         let arc_sender = Arc::new(sender);
         SimpleExecutor {
-            base: ExecutorBase::<dyn Subscriber>::new(router, 
-                      Sender::from_std(&arc_sender)),
+            base: ExecutorBase::<dyn Subscriber>::new(router, Sender::from_std(&arc_sender)),
             receiver,
             _sender: arc_sender,
             running: false,
@@ -393,16 +389,15 @@ impl TokioExecutor {
             .unwrap();
         let handle = runtime.handle().clone();
         TokioExecutor {
-            base: ExecutorBase::<dyn SubscriberAsync>::new(router, 
-                      Sender::from_tokio(&sender)),
+            base: ExecutorBase::<dyn SubscriberAsync>::new(router, Sender::from_tokio(&sender)),
             receiver,
             runtime: Some(runtime),
             handle,
-            _sender : sender,
+            _sender: sender,
             running: false,
         }
     }
-    
+
     pub fn get_proxy(&self) -> ExecutorProxy<dyn SubscriberAsync> {
         self.base.get_proxy()
     }
@@ -418,18 +413,19 @@ impl TokioExecutor {
         let rt = self.runtime.take().unwrap();
         rt.block_on(async {
             startup().await;
-            local.run_until(async move {
-                while self.running {
-                    if let Some(msg) = self.receiver.recv().await {
-                        match msg {
-                            Message::Data(dm) => self.base.notify(dm).await,
-                            Message::Control(cm) => self.process_internal(cm),
+            local
+                .run_until(async move {
+                    while self.running {
+                        if let Some(msg) = self.receiver.recv().await {
+                            match msg {
+                                Message::Data(dm) => self.base.notify(dm).await,
+                                Message::Control(cm) => self.process_internal(cm),
+                            }
                         }
                     }
-                }
-            })
-            .await;
-            });
+                })
+                .await;
+        });
         //need to start tokio
         info!("Tokio Executor has stopped");
     }
