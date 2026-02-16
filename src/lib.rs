@@ -20,7 +20,7 @@ pub trait Subscriber: Send {
     fn notify(&mut self, msg: DataMsg);
 }
 
-#[async_trait]
+#[async_trait(?Send)]
 pub trait SubscriberAsync: Send {
     async fn notify(&mut self, msg: DataMsg);
 }
@@ -74,7 +74,27 @@ impl Sender {
             }
             Self::Tokio(s) => {
                 if let Some(inner) = s.upgrade() {
-                    inner.try_send(msg).map_err(|e| Box::new(e) as Error)
+                    inner.blocking_send(msg).map_err(|e| Box::new(e) as Error)
+                } else {
+                    debug!("Tokio ExecutorBase deleted");
+                    Result::Ok(())
+                }
+            }
+        }
+    }
+    async fn send_msg_async(&self, msg: Message) -> Result<(), Error> {
+        match self {
+            Self::Std(s) => {
+                if let Some(inner) = s.upgrade() {
+                    inner.send(msg).map_err(|e| Box::new(e) as Error)
+                } else {
+                    debug!("Std ExecutorBase deleted");
+                    Result::Ok(())
+                }
+            }
+            Self::Tokio(s) => {
+                if let Some(inner) = s.upgrade() {
+                    inner.send(msg).await.map_err(|e| Box::new(e) as Error)
                 } else {
                     debug!("Tokio ExecutorBase deleted");
                     Result::Ok(())
@@ -87,6 +107,12 @@ impl Sender {
     }
     fn send_control(&self, msg: ControlMsg) -> Result<(), Error> {
         self.send_msg(Message::Control(msg))
+    }
+    async fn send_data_async(&self, msg: DataMsg) -> Result<(), Error> {
+        self.send_msg_async(Message::Data(msg)).await
+    }
+    async fn send_control_async(&self, msg: ControlMsg) -> Result<(), Error> {
+        self.send_msg_async(Message::Control(msg)).await
     }
 }
 
@@ -142,19 +168,41 @@ impl Router {
         }
         guard.retain(|_key, value| !value.is_empty());
     }
-
+    
     pub fn publish_msg(&self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
-        let guard = self.senders.read().unwrap();
-        if let Some(senders) = guard.get(&msg_type) {
-            for s in senders {
-                s.send_data(msg.clone())
-                    .unwrap_or_else(|e| error!("Error sending data {}", e))
+        let mut senders = Vec::<Sender>::new();
+        {
+            let guard = self.senders.read().unwrap();
+            if let Some(s) = guard.get(&msg_type) {
+                senders = s.clone();
             }
+        }
+        for s in senders {
+            s.send_data(msg.clone())
+                .unwrap_or_else(|e| error!("Error sending data {}", e))
         }
     }
     pub fn publish<M: 'static + Send + Sync>(&self, msg: M) {
-        self.publish_msg(Arc::new(msg))
+        self.publish_msg(Arc::new(msg));
+    }
+    pub async fn publish_async<M: 'static + Send + Sync>(&self, msg: M) {
+        self.publish_msg_async(Arc::new(msg)).await
+    }
+    pub async fn publish_msg_async(&self, msg: DataMsg) {
+        let msg_type = (*msg).type_id();
+        let mut senders = Vec::<Sender>::new();
+        {
+            let guard = self.senders.read().unwrap();
+            if let Some(s) = guard.get(&msg_type) {
+                senders = s.clone();
+            }
+        }
+        for s in senders {
+            s.send_data_async(msg.clone())
+                .await
+                .unwrap_or_else(|e| error!("Error sending data {}", e))
+        }
     }
 }
 
@@ -186,20 +234,6 @@ impl<S: ?Sized + 'static> ExecutorProxy<S> {
             mythread: std::thread::current().id(),
             _type: std::marker::PhantomData,
         }
-    }
-    pub fn stop(&self) {
-        self.sender
-            .send_control(ControlMsg::Stop)
-            .unwrap_or_else(|_| error!("Error sending Stop"));
-    }
-    pub fn unsubscribe(&self, handle: Handle) {
-        assert!(self.mythread == std::thread::current().id());
-        let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe {
-            handle,
-        });
-        self.sender
-            .send_control(msg)
-            .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
     }
 }
 
@@ -233,10 +267,24 @@ impl ExecutorProxy<dyn Subscriber> {
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
         handle
     }
+    pub fn stop(&self) {
+        self.sender
+            .send_control(ControlMsg::Stop)
+            .unwrap_or_else(|_| error!("Error sending Stop"));
+    }
+    pub fn unsubscribe(&self, handle: Handle) {
+        assert!(self.mythread == std::thread::current().id());
+        let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe {
+            handle,
+        });
+        self.sender
+            .send_control(msg)
+            .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
+    }
 }
 
 impl ExecutorProxy<dyn SubscriberAsync> {
-    pub fn subscribe(
+    pub async fn subscribe(
         &self,
         subscriber: Box<dyn SubscriberAsync>,
         msg_types: Vec<TypeId>,
@@ -254,9 +302,26 @@ impl ExecutorProxy<dyn SubscriberAsync> {
             msg_types,
         });
         self.sender
-            .send_control(msg)
+            .send_control_async(msg)
+            .await
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
         handle
+    }
+    pub async fn stop(&self) {
+        self.sender
+            .send_control_async(ControlMsg::Stop)
+            .await
+            .unwrap_or_else(|_| error!("Error sending Stop"));
+    }
+    pub async fn unsubscribe(&self, handle: Handle) {
+        assert!(self.mythread == std::thread::current().id());
+        let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe {
+            handle,
+        });
+        self.sender
+            .send_control_async(msg)
+            .await
+            .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
     }
 }
 

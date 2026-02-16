@@ -65,12 +65,12 @@ struct MySubscriberAsync {
     shared: Arc<Mutex<i32>>,
 }
 
-#[async_trait]
+#[async_trait(?Send)]
 impl pubsub::SubscriberAsync for MySubscriberAsync {
     async fn notify(&mut self, msg: pubsub::DataMsg) {
         if let Some(m) = msg.downcast_ref::<MyMessage>() {
-            self.exec_proxy.stop();
             *self.shared.lock().unwrap() = m.num;
+            self.exec_proxy.stop().await;
         }
     }
 }
@@ -86,8 +86,8 @@ fn tokio() {
             exec_proxy: exec_proxy.clone(),
             shared: shared.clone(),
         });
-        exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]);
-        router.publish(MyMessage { num: NUM });
+        exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]).await;
+        router.publish_async(MyMessage { num: NUM }).await;
     });
     assert_eq!(*shared.lock().unwrap(), NUM);
 }

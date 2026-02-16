@@ -33,7 +33,8 @@ impl SendMessageSubscriber {
             loop {
                 if let Ok(val) = read_half.read_i32().await {
                     println!("Received Message Through Pipe {}", id);
-                    router.publish(MessageReceived { id, num: val });
+                    router.publish_async(MessageReceived { id, num: val })
+                        .await;
                 } else {
                     break;
                 }
@@ -46,7 +47,7 @@ impl SendMessageSubscriber {
     }
 }
 
-#[async_trait]
+#[async_trait(?Send)]
 impl pubsub::SubscriberAsync for SendMessageSubscriber {
     async fn notify(&mut self, msg: pubsub::DataMsg) {
         if let Some(m) = msg.downcast_ref::<SendMessage>() {
@@ -61,7 +62,7 @@ struct Completer {
     result: Arc<Mutex<Vec<Arc<MessageReceived>>>>,
 }
 
-#[async_trait]
+#[async_trait(?Send)]
 impl pubsub::SubscriberAsync for Completer {
     async fn notify(&mut self, msg: pubsub::DataMsg) {
         if let Ok(m) = msg.downcast::<MessageReceived>() {
@@ -69,7 +70,7 @@ impl pubsub::SubscriberAsync for Completer {
             let mut v = self.result.lock().unwrap();
             v.push(m.clone());
             if v.len() == 2 {
-                self.exec_proxy.stop();
+                self.exec_proxy.stop().await;
             }
         }
     }
@@ -100,10 +101,13 @@ fn tokio_data() {
             exec_proxy: exec_proxy.clone(),
             result: shared.clone(),
         });
-        exec_proxy.subscribe(sub1, vec![TypeId::of::<SendMessage>()]);
-        exec_proxy.subscribe(sub2, vec![TypeId::of::<SendMessage>()]);
-        exec_proxy.subscribe(comp, vec![TypeId::of::<MessageReceived>()]);
-        router.publish(SendMessage { num: NUM });
+        exec_proxy.subscribe(sub1, vec![TypeId::of::<SendMessage>()])
+            .await;
+        exec_proxy.subscribe(sub2, vec![TypeId::of::<SendMessage>()])
+            .await;
+        exec_proxy.subscribe(comp, vec![TypeId::of::<MessageReceived>()])
+            .await;
+        router.publish_async(SendMessage { num: NUM }).await;
     });
     let res = shared.lock().unwrap();
     assert_eq!(res.len(), 2);
