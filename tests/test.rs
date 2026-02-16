@@ -8,6 +8,8 @@ pub struct MyMessage {
     pub num: i32,
 }
 
+pub struct Stop();
+
 struct MySubscriber {
     exec_proxy: pubsub::ExecutorProxy<dyn pubsub::Subscriber>,
     shared: Arc<Mutex<i32>>,
@@ -16,8 +18,9 @@ struct MySubscriber {
 impl pubsub::Subscriber for MySubscriber {
     fn notify(&mut self, msg: pubsub::DataMsg) {
         if let Some(m) = msg.downcast_ref::<MyMessage>() {
-            self.exec_proxy.stop();
             *self.shared.lock().unwrap() = m.num;
+        } else if let Some(_) = msg.downcast_ref::<Stop>() {
+            self.exec_proxy.stop();
         }
     }
 }
@@ -32,8 +35,12 @@ fn simple() {
         exec_proxy: exec_proxy.clone(),
         shared: shared.clone(),
     });
-    exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]);
+    exec_proxy.subscribe(sub, vec![
+        TypeId::of::<MyMessage>(),
+        TypeId::of::<Stop>()
+    ]);
     router.publish(MyMessage { num: NUM });
+    router.publish(Stop());
     executor.run();
     assert_eq!(*shared.lock().unwrap(), NUM);
 }
@@ -48,48 +55,84 @@ fn threaded() {
         exec_proxy: exec_proxy.clone(),
         shared: shared.clone(),
     });
-    exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]);
+    exec_proxy.subscribe(sub, vec![
+        TypeId::of::<MyMessage>(),
+        TypeId::of::<Stop>()
+    ]);
     let join = thread::spawn(move || {
         router.publish(MyMessage { num: NUM });
+        router.publish(Stop());
     });
     executor.run();
     join.join().unwrap();
     assert_eq!(*shared.lock().unwrap(), NUM);
 }
 
-//----------------------------------------
-use async_trait::async_trait;
-
-struct MySubscriberAsync {
-    exec_proxy: pubsub::ExecutorProxy<dyn pubsub::SubscriberAsync>,
-    shared: Arc<Mutex<i32>>,
-}
-
-#[async_trait(?Send)]
-impl pubsub::SubscriberAsync for MySubscriberAsync {
-    async fn notify(&mut self, msg: pubsub::DataMsg) {
-        if let Some(m) = msg.downcast_ref::<MyMessage>() {
-            *self.shared.lock().unwrap() = m.num;
-            self.exec_proxy.stop().await;
-        }
-    }
-}
-
 #[test]
-fn tokio() {
+fn threaded_fan() {
     let router = pubsub::Router::new();
-    let shared = Arc::new(Mutex::new(0));
-    let executor = pubsub::TokioExecutor::new(&router);
+    let shared11 = Arc::new(Mutex::new(0));
+    let shared12 = Arc::new(Mutex::new(0));
+    let shared21 = Arc::new(Mutex::new(0));
+    let shared22 = Arc::new(Mutex::new(0));
+
+    let mut executor = pubsub::SimpleExecutor::new(&router);
     let exec_proxy = executor.get_proxy();
-    executor.run(async || {
-        let sub = Box::new(MySubscriberAsync {
-            exec_proxy: exec_proxy.clone(),
-            shared: shared.clone(),
-        });
-        exec_proxy
-            .subscribe(sub, vec![TypeId::of::<MyMessage>()])
-            .await;
-        router.publish_async(MyMessage { num: NUM }).await;
+
+    let sub11 = Box::new(MySubscriber {
+        exec_proxy: exec_proxy.clone(),
+        shared: shared11.clone(),
     });
-    assert_eq!(*shared.lock().unwrap(), NUM);
+    exec_proxy.subscribe(sub11, vec![
+        TypeId::of::<MyMessage>(),
+        TypeId::of::<Stop>()
+    ]);
+    let sub12 = Box::new(MySubscriber {
+        exec_proxy: exec_proxy.clone(),
+        shared: shared12.clone(),
+    });
+    exec_proxy.subscribe(sub12, vec![
+        TypeId::of::<MyMessage>(),
+        TypeId::of::<Stop>()
+    ]);
+    
+    let shared21t = shared21.clone();
+    let shared22t = shared22.clone();
+
+    let routert = router.clone();
+    let parker = thread::current();
+    let join = thread::spawn(move || {
+        let mut executor = pubsub::SimpleExecutor::new(&routert);
+        let exec_proxy = executor.get_proxy();
+
+        let sub21 = Box::new(MySubscriber {
+            exec_proxy: exec_proxy.clone(),
+            shared: shared21t,
+        });
+        exec_proxy.subscribe(sub21, vec![
+            TypeId::of::<MyMessage>(),
+            TypeId::of::<Stop>()
+        ]);
+        let sub22 = Box::new(MySubscriber {
+            exec_proxy: exec_proxy.clone(),
+            shared: shared22t,
+        });
+        exec_proxy.subscribe(sub22, vec![
+            TypeId::of::<MyMessage>(),
+            TypeId::of::<Stop>()
+        ]);
+        parker.unpark();
+        executor.run();
+        println!("Finished thread");
+    });
+    thread::park();
+    router.publish(MyMessage { num: NUM });
+    router.publish(Stop());
+    executor.run();
+    println!("Finished main run");
+    join.join().unwrap();
+    assert_eq!(*shared11.lock().unwrap(), NUM);
+    assert_eq!(*shared12.lock().unwrap(), NUM);
+    assert_eq!(*shared21.lock().unwrap(), NUM);
+    assert_eq!(*shared22.lock().unwrap(), NUM);
 }

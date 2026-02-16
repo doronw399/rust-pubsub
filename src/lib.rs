@@ -250,7 +250,6 @@ impl<S: ?Sized + 'static> Clone for ExecutorProxy<S> {
 
 impl ExecutorProxy<dyn Subscriber> {
     pub fn subscribe(&self, subscriber: Box<dyn Subscriber>, msg_types: Vec<TypeId>) -> Handle {
-        assert!(self.mythread == std::thread::current().id());
         if let Some(r) = self.router.upgrade() {
             for t in msg_types.iter() {
                 r.subscribe(*t, self.sender.clone());
@@ -287,7 +286,6 @@ impl ExecutorProxy<dyn SubscriberAsync> {
         subscriber: Box<dyn SubscriberAsync>,
         msg_types: Vec<TypeId>,
     ) -> Handle {
-        assert!(self.mythread == std::thread::current().id());
         if let Some(r) = self.router.upgrade() {
             for t in msg_types.iter() {
                 r.subscribe(*t, self.sender.clone());
