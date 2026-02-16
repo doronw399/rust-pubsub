@@ -86,7 +86,9 @@ fn tokio() {
             exec_proxy: exec_proxy.clone(),
             shared: shared.clone(),
         });
-        exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>()]).await;
+        exec_proxy
+            .subscribe(sub, vec![TypeId::of::<MyMessage>()])
+            .await;
         router.publish_async(MyMessage { num: NUM }).await;
     });
     assert_eq!(*shared.lock().unwrap(), NUM);

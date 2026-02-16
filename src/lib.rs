@@ -150,14 +150,14 @@ impl Router {
     }
     fn unsubscribe(&self, msg_type: &TypeId, sender: &Sender) {
         let mut guard = self.senders.write().unwrap();
-        let del = if let Some(s) = guard.get_mut(&msg_type) {
+        let del = if let Some(s) = guard.get_mut(msg_type) {
             s.retain(|item| item != sender);
             s.is_empty()
         } else {
             false
         };
         if del {
-            guard.remove(&msg_type);
+            guard.remove(msg_type);
         }
     }
 
@@ -168,7 +168,7 @@ impl Router {
         }
         guard.retain(|_key, value| !value.is_empty());
     }
-    
+
     pub fn publish_msg(&self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
         let mut senders = Vec::<Sender>::new();
@@ -274,9 +274,7 @@ impl ExecutorProxy<dyn Subscriber> {
     }
     pub fn unsubscribe(&self, handle: Handle) {
         assert!(self.mythread == std::thread::current().id());
-        let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe {
-            handle,
-        });
+        let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe { handle });
         self.sender
             .send_control(msg)
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
@@ -315,9 +313,7 @@ impl ExecutorProxy<dyn SubscriberAsync> {
     }
     pub async fn unsubscribe(&self, handle: Handle) {
         assert!(self.mythread == std::thread::current().id());
-        let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe {
-            handle,
-        });
+        let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe { handle });
         self.sender
             .send_control_async(msg)
             .await
@@ -353,14 +349,14 @@ impl<S: ?Sized> ExecutorBase<S> {
     pub fn get_proxy(&self) -> ExecutorProxy<S> {
         ExecutorProxy::<S>::new(self.sender.clone(), self.router.clone())
     }
-    
+
     fn unsubscribe(&mut self, msg: ExecMsgUnsubscribe) {
         for (msg_type, handles) in self.msg_map.iter_mut() {
             if handles.contains(&msg.handle) {
                 if let Some(r) = self.router.upgrade() {
                     r.unsubscribe(msg_type, &self.sender);
                 }
-                handles.retain(|&item|item != msg.handle);
+                handles.retain(|&item| item != msg.handle);
             }
         }
         self.subscribers.remove(&msg.handle);

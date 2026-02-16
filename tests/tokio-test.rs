@@ -33,8 +33,7 @@ impl SendMessageSubscriber {
             loop {
                 if let Ok(val) = read_half.read_i32().await {
                     println!("Received Message Through Pipe {}", id);
-                    router.publish_async(MessageReceived { id, num: val })
-                        .await;
+                    router.publish_async(MessageReceived { id, num: val }).await;
                 } else {
                     break;
                 }
@@ -101,11 +100,14 @@ fn tokio_data() {
             exec_proxy: exec_proxy.clone(),
             result: shared.clone(),
         });
-        exec_proxy.subscribe(sub1, vec![TypeId::of::<SendMessage>()])
+        exec_proxy
+            .subscribe(sub1, vec![TypeId::of::<SendMessage>()])
             .await;
-        exec_proxy.subscribe(sub2, vec![TypeId::of::<SendMessage>()])
+        exec_proxy
+            .subscribe(sub2, vec![TypeId::of::<SendMessage>()])
             .await;
-        exec_proxy.subscribe(comp, vec![TypeId::of::<MessageReceived>()])
+        exec_proxy
+            .subscribe(comp, vec![TypeId::of::<MessageReceived>()])
             .await;
         router.publish_async(SendMessage { num: NUM }).await;
     });
