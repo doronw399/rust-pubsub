@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use std::any::TypeId;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const NUM: i32 = 25;
@@ -125,22 +126,25 @@ pub struct MyMessage {
 }
 
 struct MySubscriberAsync {
-    exec_proxy: pubsub::ExecutorProxy<dyn pubsub::SubscriberAsync>,
     shared: Arc<Mutex<i32>>,
+    exec_proxy : pubsub::AsyncExecutorProxy,
 }
 
 #[async_trait(?Send)]
 impl pubsub::SubscriberAsync for MySubscriberAsync {
     async fn notify(&mut self, msg: pubsub::DataMsg) {
         if let Some(m) = msg.downcast_ref::<MyMessage>() {
+            println!("MySubscriberAsync received MyMessage {}", m.num);
             *self.shared.lock().unwrap() = m.num;
+        } else if let Some(_) = msg.downcast_ref::<Stop>() {
+            println!("MySubscriberAsync received Stop");
             self.exec_proxy.stop().await;
         }
     }
 }
 
 #[test]
-fn tokio() {
+fn simple() {
     let router = pubsub::Router::new();
     let shared = Arc::new(Mutex::new(0));
     let executor = pubsub::TokioExecutor::new(&router);
@@ -151,9 +155,126 @@ fn tokio() {
             shared: shared.clone(),
         });
         exec_proxy
-            .subscribe(sub, vec![TypeId::of::<MyMessage>()])
+            .subscribe(sub, vec![TypeId::of::<MyMessage>(), 
+                TypeId::of::<Stop>()])
             .await;
         router.publish_async(MyMessage { num: NUM }).await;
+        router.publish_async(Stop()).await;
     });
     assert_eq!(*shared.lock().unwrap(), NUM);
+}
+
+struct Delete();
+
+struct Stop();
+
+struct MySubscriberDelete {
+    exec_proxy: pubsub::AsyncExecutorProxy,
+    shared: Arc<Mutex<i32>>,
+    handle: Option<pubsub::Handle>,
+}
+
+impl MySubscriberDelete {
+    fn new(exec_proxy: pubsub::AsyncExecutorProxy, shared: Arc<Mutex<i32>>) -> Box<Self> {
+        Box::new(MySubscriberDelete {
+            exec_proxy,
+            shared,
+            handle: None
+        })
+    }
+}
+
+#[async_trait(?Send)]
+impl pubsub::SubscriberAsync for MySubscriberDelete {
+    async fn notify(&mut self, msg: pubsub::DataMsg) {
+        if let Some(m) = msg.downcast_ref::<MyMessage>() {
+            *self.shared.lock().unwrap() = m.num;
+            println!("MySubscriberDelete received MyMessage {}", m.num);
+        } else if let Some(_) = msg.downcast_ref::<Delete>() {
+            self.exec_proxy.unsubscribe(self.handle.unwrap()).await;
+            println!("MySubscriberDelete received Unsubscibe");
+        }
+    }
+    fn set_handle(&mut self, handle : pubsub::Handle) {
+        self.handle = Some(handle);
+    }
+}
+
+#[test]
+fn threaded_remove() {
+    simple_logger::SimpleLogger::new().init().unwrap();
+    let router = pubsub::Router::new();
+    let shared1d = Arc::new(Mutex::new(0));
+    let shared1 = Arc::new(Mutex::new(0));
+    let shared2d = Arc::new(Mutex::new(0));
+    let shared2 = Arc::new(Mutex::new(0));
+
+    let shared2dt = shared2d.clone();
+    let shared2t = shared2.clone();
+
+    let routert = router.clone();
+    let sem = Arc::new(tokio::sync::Semaphore::new(0));
+    let sem_t = sem.clone();
+        
+    let join = thread::spawn(move || {
+        let executor = pubsub::TokioExecutor::new(&routert);
+        let exec_proxy = executor.get_proxy();
+        executor.run( async ||{
+            let sub2d = MySubscriberDelete::new(
+                exec_proxy.clone(),
+                shared2dt.clone(),
+            );
+            exec_proxy.subscribe(sub2d, vec![
+                TypeId::of::<MyMessage>(),
+                TypeId::of::<Delete>(),
+            ]).await;
+            let sub2 = Box::new(MySubscriberAsync {
+                exec_proxy: exec_proxy.clone(),
+                shared: shared2t.clone(),
+            });
+            exec_proxy.subscribe(sub2, vec![
+                TypeId::of::<MyMessage>(),
+                TypeId::of::<Stop>(),
+            ]).await;
+            println!("Got to semaphore");
+            let _permit = sem_t.acquire().await.unwrap();
+            println!("After semaphore");
+        });
+        println!("Finished thread");
+    });
+
+    const DNUM : i32 = 98;
+    let executor = pubsub::TokioExecutor::new(&router);
+    let exec_proxy = executor.get_proxy();
+    executor.run(async || {
+        let sub1d = MySubscriberDelete::new(
+            exec_proxy.clone(),
+            shared1d.clone(),
+        );
+        exec_proxy.subscribe(sub1d, vec![
+            TypeId::of::<MyMessage>(),
+            TypeId::of::<Delete>()
+        ]).await;
+        let sub1 = Box::new(MySubscriberAsync {
+            exec_proxy: exec_proxy.clone(),
+            shared: shared1.clone(),
+        });
+        exec_proxy.subscribe(sub1, vec![
+            TypeId::of::<MyMessage>(),
+            TypeId::of::<Stop>()
+        ]).await;
+        router.publish_async(MyMessage { num: NUM }).await;
+        router.publish_async(Delete()).await;
+        router.publish_async(MyMessage { num: DNUM }).await;
+        router.publish_async(Stop()).await;
+        println!("Releasing");
+        sem.add_permits(1);
+    });
+
+    println!("Finished main run");
+    join.join().unwrap();
+    assert_eq!(*shared1d.lock().unwrap(), NUM);
+    assert_eq!(*shared1.lock().unwrap(), DNUM);
+    assert_eq!(*shared2d.lock().unwrap(), NUM);
+    assert_eq!(*shared2.lock().unwrap(), DNUM);
 }

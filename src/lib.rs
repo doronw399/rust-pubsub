@@ -8,11 +8,9 @@ use std::sync::mpsc::Receiver as StdMsgReceiver;
 use std::sync::mpsc::Sender as StdMsgSender;
 use std::sync::mpsc::TryRecvError as StdTryRecvError;
 use std::sync::{Arc, RwLock, Weak};
-use std::thread::ThreadId;
 use tokio::sync::mpsc::Receiver as TokioReceiver;
 use tokio::sync::mpsc::Sender as TokioSender;
 use tokio::sync::mpsc::WeakSender as TokioWeakSender;
-use tokio::sync::mpsc::error::TryRecvError as TokioTryRecvError;
 
 pub type Error = Box<dyn std::error::Error>;
 
@@ -215,7 +213,6 @@ pub struct ExecutorProxy<S: ?Sized + 'static> {
     data_sender: Sender<DataMsg>,
     control_sender: Sender<ControlMsg>,
     router: Weak<Router>,
-    mythread: ThreadId,
     _type: std::marker::PhantomData<S>,
 }
 
@@ -230,7 +227,6 @@ impl<S: ?Sized + 'static> ExecutorProxy<S> {
             data_sender,
             control_sender,
             router,
-            mythread: std::thread::current().id(),
             _type: std::marker::PhantomData,
         }
     }
@@ -242,7 +238,6 @@ impl<S: ?Sized + 'static> Clone for ExecutorProxy<S> {
             data_sender: self.data_sender.clone(),
             control_sender: self.control_sender.clone(),
             router: self.router.clone(),
-            mythread: self.mythread,
             _type: std::marker::PhantomData,
         }
     }
@@ -312,7 +307,6 @@ impl ExecutorProxy<dyn SubscriberAsync> {
             .unwrap_or_else(|_| error!("Error sending Stop"));
     }
     pub async fn unsubscribe(&self, handle: Handle) {
-        assert!(self.mythread == std::thread::current().id());
         let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe { handle });
         self.control_sender
             .send_msg_async(msg)
@@ -359,11 +353,10 @@ impl<S: ?Sized> ExecutorBase<S> {
 
     fn unsubscribe(&mut self, msg: ExecMsgUnsubscribe) {
         for (msg_type, handles) in self.msg_map.iter_mut() {
-            if handles.contains(&msg.handle) {
-                if let Some(r) = self.router.upgrade() {
-                    r.unsubscribe(msg_type, &self.data_sender);
-                }
-                handles.retain(|&item| item != msg.handle);
+            handles.retain(|&item| item != msg.handle);
+            if handles.is_empty() && 
+                    let Some(r) = self.router.upgrade() {
+                r.unsubscribe(msg_type, &self.data_sender);
             }
         }
         self.subscribers.remove(&msg.handle);
@@ -544,27 +537,28 @@ impl TokioExecutor {
 
     async fn do_run(&mut self) {
         while self.running {
-            loop {
-                match self.control_receiver.try_recv() {
-                    Ok(m) => {
-                        self.process_internal(m);
-                    }
-                    Err(e) => {
-                        if e == TokioTryRecvError::Disconnected {
-                            error!("Control channel disconnected");
-                            self.running = false;
-                        }
-                        break;
-                    }
-                }
+            while let Ok(m) = self.control_receiver.try_recv() {
+                self.process_internal(m);
             }
             if !self.running {
                 break;
             }
-            if let Some(msg) = self.data_receiver.recv().await {
-                self.base.notify(msg).await;
-            } else {
-                error!("Data channel disconnected");
+            tokio::select! {
+                biased;
+                control = self.control_receiver.recv() => {
+                    if let Some(m) = control {
+                        self.process_internal(m);
+                    } else {
+                        error!("Control channel disconnected");
+                    }
+                },
+                data = self.data_receiver.recv() => {
+                    if let Some(m) = data {
+                        self.base.notify(m).await;
+                    } else {
+                        error!("Data channel disconnected");
+                    }
+                }
             }
         }
     }
