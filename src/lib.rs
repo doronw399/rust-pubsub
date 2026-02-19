@@ -6,11 +6,13 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver as StdMsgReceiver;
 use std::sync::mpsc::Sender as StdMsgSender;
+use std::sync::mpsc::TryRecvError as StdTryRecvError;
 use std::sync::{Arc, RwLock, Weak};
 use std::thread::ThreadId;
 use tokio::sync::mpsc::Receiver as TokioReceiver;
 use tokio::sync::mpsc::Sender as TokioSender;
 use tokio::sync::mpsc::WeakSender as TokioWeakSender;
+use tokio::sync::mpsc::error::TryRecvError as TokioTryRecvError;
 
 pub type Error = Box<dyn std::error::Error>;
 
@@ -18,11 +20,13 @@ type StdWeakSender<T> = Weak<StdMsgSender<T>>;
 
 pub trait Subscriber: Send {
     fn notify(&mut self, msg: DataMsg);
+    fn set_handle(&mut self, _handle : Handle) {}
 }
 
 #[async_trait(?Send)]
 pub trait SubscriberAsync: Send {
     async fn notify(&mut self, msg: DataMsg);
+    fn set_handle(&mut self, _handle : Handle) {}
 }
 
 struct ExecMsgSubscribe<S: ?Sized> {
@@ -43,26 +47,20 @@ enum ControlMsg {
     Unsubscribe(ExecMsgUnsubscribe),
 }
 
-enum Message {
-    Data(DataMsg),
-    Control(ControlMsg),
+enum Sender<M: 'static> {
+    Std(StdWeakSender<M>),
+    Tokio(TokioWeakSender<M>),
 }
 
-#[derive(Clone)]
-enum Sender {
-    Std(StdWeakSender<Message>),
-    Tokio(TokioWeakSender<Message>),
-}
-
-impl Sender {
-    fn from_std(sender: &Arc<StdMsgSender<Message>>) -> Sender {
+impl <M: 'static> Sender<M> {
+    fn from_std(sender: &Arc<StdMsgSender<M>>) -> Self {
         Sender::Std(Arc::downgrade(sender))
     }
-    fn from_tokio(sender: &TokioSender<Message>) -> Sender {
+    fn from_tokio(sender: &TokioSender<M>) -> Self {
         Sender::Tokio(sender.downgrade())
     }
 
-    fn send_msg(&self, msg: Message) -> Result<(), Error> {
+    fn send_msg(&self, msg: M) -> Result<(), Error> {
         match self {
             Self::Std(s) => {
                 if let Some(inner) = s.upgrade() {
@@ -82,7 +80,7 @@ impl Sender {
             }
         }
     }
-    async fn send_msg_async(&self, msg: Message) -> Result<(), Error> {
+    async fn send_msg_async(&self, msg: M) -> Result<(), Error> {
         match self {
             Self::Std(s) => {
                 if let Some(inner) = s.upgrade() {
@@ -102,21 +100,18 @@ impl Sender {
             }
         }
     }
-    fn send_data(&self, msg: DataMsg) -> Result<(), Error> {
-        self.send_msg(Message::Data(msg))
-    }
-    fn send_control(&self, msg: ControlMsg) -> Result<(), Error> {
-        self.send_msg(Message::Control(msg))
-    }
-    async fn send_data_async(&self, msg: DataMsg) -> Result<(), Error> {
-        self.send_msg_async(Message::Data(msg)).await
-    }
-    async fn send_control_async(&self, msg: ControlMsg) -> Result<(), Error> {
-        self.send_msg_async(Message::Control(msg)).await
+}
+
+impl <M: 'static> Clone for Sender<M> {
+    fn clone(&self) -> Self {
+        match self {
+            Sender::Std(s) => Sender::Std(s.clone()),
+            Sender::Tokio(s) => Sender::Tokio(s.clone()),
+        }
     }
 }
 
-impl PartialEq for Sender {
+impl <M> PartialEq for Sender<M> {
     fn eq(&self, rhs: &Self) -> bool {
         match (self, rhs) {
             (Sender::Std(l), Sender::Std(r)) => l.ptr_eq(r),
@@ -130,7 +125,7 @@ impl PartialEq for Sender {
 }
 
 pub struct Router {
-    senders: RwLock<BTreeMap<TypeId, Vec<Sender>>>,
+    senders: RwLock<BTreeMap<TypeId, Vec<Sender<DataMsg>>>>,
 }
 
 impl Router {
@@ -141,14 +136,14 @@ impl Router {
         Arc::new(s)
     }
 
-    fn subscribe(&self, msg_type: TypeId, sender: Sender) {
+    fn subscribe(&self, msg_type: TypeId, sender: Sender<DataMsg>) {
         let mut guard = self.senders.write().unwrap();
         let s = guard.entry(msg_type).or_default();
         if !s.contains(&sender) {
             s.push(sender);
         }
     }
-    fn unsubscribe(&self, msg_type: &TypeId, sender: &Sender) {
+    fn unsubscribe(&self, msg_type: &TypeId, sender: &Sender<DataMsg>) {
         let mut guard = self.senders.write().unwrap();
         let del = if let Some(s) = guard.get_mut(msg_type) {
             s.retain(|item| item != sender);
@@ -161,7 +156,7 @@ impl Router {
         }
     }
 
-    fn remove_sender(&self, sender: &Sender) {
+    fn remove_sender(&self, sender: &Sender<DataMsg>) {
         let mut guard = self.senders.write().unwrap();
         for (_msg_type, senders) in guard.iter_mut() {
             senders.retain(|item| item != sender)
@@ -171,7 +166,7 @@ impl Router {
 
     pub fn publish_msg(&self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
-        let mut senders = Vec::<Sender>::new();
+        let mut senders = Vec::<Sender<DataMsg>>::new();
         {
             let guard = self.senders.read().unwrap();
             if let Some(s) = guard.get(&msg_type) {
@@ -179,7 +174,7 @@ impl Router {
             }
         }
         for s in senders {
-            s.send_data(msg.clone())
+            s.send_msg(msg.clone())
                 .unwrap_or_else(|e| error!("Error sending data {}", e))
         }
     }
@@ -191,7 +186,7 @@ impl Router {
     }
     pub async fn publish_msg_async(&self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
-        let mut senders = Vec::<Sender>::new();
+        let mut senders = Vec::<Sender<DataMsg>>::new();
         {
             let guard = self.senders.read().unwrap();
             if let Some(s) = guard.get(&msg_type) {
@@ -199,7 +194,7 @@ impl Router {
             }
         }
         for s in senders {
-            s.send_data_async(msg.clone())
+            s.send_msg_async(msg.clone())
                 .await
                 .unwrap_or_else(|e| error!("Error sending data {}", e))
         }
@@ -217,7 +212,8 @@ impl Handle {
 }
 
 pub struct ExecutorProxy<S: ?Sized + 'static> {
-    sender: Sender,
+    data_sender: Sender<DataMsg>,
+    control_sender: Sender<ControlMsg>,
     router: Weak<Router>,
     mythread: ThreadId,
     _type: std::marker::PhantomData<S>,
@@ -227,9 +223,12 @@ pub type SyncExecutorProxy = ExecutorProxy<dyn Subscriber>;
 pub type AsyncExecutorProxy = ExecutorProxy<dyn SubscriberAsync>;
 
 impl<S: ?Sized + 'static> ExecutorProxy<S> {
-    fn new(sender: Sender, router: Weak<Router>) -> Self {
+    fn new(data_sender: Sender<DataMsg>,
+            control_sender: Sender<ControlMsg>,
+            router: Weak<Router>) -> Self {
         Self {
-            sender,
+            data_sender,
+            control_sender,
             router,
             mythread: std::thread::current().id(),
             _type: std::marker::PhantomData,
@@ -240,7 +239,8 @@ impl<S: ?Sized + 'static> ExecutorProxy<S> {
 impl<S: ?Sized + 'static> Clone for ExecutorProxy<S> {
     fn clone(&self) -> Self {
         Self {
-            sender: self.sender.clone(),
+            data_sender: self.data_sender.clone(),
+            control_sender: self.control_sender.clone(),
             router: self.router.clone(),
             mythread: self.mythread,
             _type: std::marker::PhantomData,
@@ -249,33 +249,34 @@ impl<S: ?Sized + 'static> Clone for ExecutorProxy<S> {
 }
 
 impl ExecutorProxy<dyn Subscriber> {
-    pub fn subscribe(&self, subscriber: Box<dyn Subscriber>, msg_types: Vec<TypeId>) -> Handle {
+    pub fn subscribe(&self, 
+            mut subscriber: Box<dyn Subscriber>, msg_types: Vec<TypeId>) -> Handle {
+        let handle = Handle::new();
+        subscriber.set_handle(handle);
         if let Some(r) = self.router.upgrade() {
             for t in msg_types.iter() {
-                r.subscribe(*t, self.sender.clone());
+                r.subscribe(*t, self.data_sender.clone());
             }
         }
-        let handle = Handle::new();
         let msg = ControlMsg::Subscribe(ExecMsgSubscribe::<dyn Subscriber> {
             sub: subscriber,
             handle,
             msg_types,
         });
-        self.sender
-            .send_control(msg)
+        self.control_sender
+            .send_msg(msg)
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
         handle
     }
     pub fn stop(&self) {
-        self.sender
-            .send_control(ControlMsg::Stop)
+        self.control_sender
+            .send_msg(ControlMsg::Stop)
             .unwrap_or_else(|_| error!("Error sending Stop"));
     }
     pub fn unsubscribe(&self, handle: Handle) {
-        assert!(self.mythread == std::thread::current().id());
         let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe { handle });
-        self.sender
-            .send_control(msg)
+        self.control_sender
+            .send_msg(msg)
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
     }
 }
@@ -283,37 +284,38 @@ impl ExecutorProxy<dyn Subscriber> {
 impl ExecutorProxy<dyn SubscriberAsync> {
     pub async fn subscribe(
         &self,
-        subscriber: Box<dyn SubscriberAsync>,
+        mut subscriber: Box<dyn SubscriberAsync>,
         msg_types: Vec<TypeId>,
     ) -> Handle {
+        let handle = Handle::new();
+        subscriber.set_handle(handle);
         if let Some(r) = self.router.upgrade() {
             for t in msg_types.iter() {
-                r.subscribe(*t, self.sender.clone());
+                r.subscribe(*t, self.data_sender.clone());
             }
         }
-        let handle = Handle::new();
         let msg = ControlMsg::SubscribeAsync(ExecMsgSubscribe::<dyn SubscriberAsync> {
             sub: subscriber,
             handle,
             msg_types,
         });
-        self.sender
-            .send_control_async(msg)
+        self.control_sender
+            .send_msg_async(msg)
             .await
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
         handle
     }
     pub async fn stop(&self) {
-        self.sender
-            .send_control_async(ControlMsg::Stop)
+        self.control_sender
+            .send_msg_async(ControlMsg::Stop)
             .await
             .unwrap_or_else(|_| error!("Error sending Stop"));
     }
     pub async fn unsubscribe(&self, handle: Handle) {
         assert!(self.mythread == std::thread::current().id());
         let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe { handle });
-        self.sender
-            .send_control_async(msg)
+        self.control_sender
+            .send_msg_async(msg)
             .await
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
     }
@@ -323,16 +325,19 @@ struct ExecutorBase<S: ?Sized> {
     subscribers: BTreeMap<Handle, Box<S>>,
     msg_map: BTreeMap<TypeId, Vec<Handle>>,
     router: Weak<Router>,
-    sender: Sender,
+    data_sender: Sender<DataMsg>,
+    control_sender: Sender<ControlMsg>,
 }
 
 impl<S: ?Sized> ExecutorBase<S> {
-    fn new(router: &Arc<Router>, sender: Sender) -> Self {
+    fn new(router: &Arc<Router>, 
+            data_sender: Sender<DataMsg>, control_sender: Sender<ControlMsg>) -> Self {
         Self {
             subscribers: BTreeMap::new(),
             msg_map: BTreeMap::new(),
             router: Arc::downgrade(router),
-            sender,
+            data_sender,
+            control_sender,
         }
     }
 
@@ -345,14 +350,18 @@ impl<S: ?Sized> ExecutorBase<S> {
     }
 
     pub fn get_proxy(&self) -> ExecutorProxy<S> {
-        ExecutorProxy::<S>::new(self.sender.clone(), self.router.clone())
+        ExecutorProxy::<S>::new(
+            self.data_sender.clone(),
+            self.control_sender.clone(),
+            self.router.clone()
+        )
     }
 
     fn unsubscribe(&mut self, msg: ExecMsgUnsubscribe) {
         for (msg_type, handles) in self.msg_map.iter_mut() {
             if handles.contains(&msg.handle) {
                 if let Some(r) = self.router.upgrade() {
-                    r.unsubscribe(msg_type, &self.sender);
+                    r.unsubscribe(msg_type, &self.data_sender);
                 }
                 handles.retain(|&item| item != msg.handle);
             }
@@ -381,7 +390,7 @@ impl<S: ?Sized> ExecutorBase<S> {
 impl<S: ?Sized> Drop for ExecutorBase<S> {
     fn drop(&mut self) {
         if let Some(r) = self.router.upgrade() {
-            r.remove_sender(&self.sender);
+            r.remove_sender(&self.data_sender);
         }
     }
 }
@@ -418,19 +427,29 @@ impl ExecutorBase<dyn SubscriberAsync> {
 
 pub struct SimpleExecutor {
     base: ExecutorBase<dyn Subscriber>,
-    receiver: StdMsgReceiver<Message>,
-    _sender: Arc<StdMsgSender<Message>>,
+    data_receiver: StdMsgReceiver<DataMsg>,
+    _data_sender: Arc<StdMsgSender<DataMsg>>,
+    control_receiver: StdMsgReceiver<ControlMsg>,
+    _control_sender: Arc<StdMsgSender<ControlMsg>>,
     running: bool,
 }
 
 impl SimpleExecutor {
     pub fn new(router: &Arc<Router>) -> Self {
-        let (sender, receiver) = std::sync::mpsc::channel::<Message>();
-        let arc_sender = Arc::new(sender);
+        let (data_sender, data_receiver) = std::sync::mpsc::channel::<DataMsg>();
+        let (control_sender, control_receiver) = std::sync::mpsc::channel::<ControlMsg>();
+        let arc_data_sender = Arc::new(data_sender);
+        let arc_control_sender = Arc::new(control_sender);
         SimpleExecutor {
-            base: ExecutorBase::<dyn Subscriber>::new(router, Sender::from_std(&arc_sender)),
-            receiver,
-            _sender: arc_sender,
+            base: ExecutorBase::<dyn Subscriber>::new(
+                      router, 
+                      Sender::from_std(&arc_data_sender),
+                      Sender::from_std(&arc_control_sender)
+            ),
+            data_receiver,
+            _data_sender: arc_data_sender,
+            control_receiver,
+            _control_sender: arc_control_sender,
             running: false,
         }
     }
@@ -441,12 +460,27 @@ impl SimpleExecutor {
     pub fn run(&mut self) {
         info!("Simple Executor has started");
         self.running = true;
-        while self.running
-            && let Ok(msg) = self.receiver.recv()
-        {
-            match msg {
-                Message::Data(dm) => self.base.notify(dm),
-                Message::Control(cm) => self.process_internal(cm),
+        while self.running {
+            loop {
+                match self.control_receiver.try_recv() {
+                    Ok(m) => { self.process_internal(m); },
+                    Err(e) => {
+                        if e == StdTryRecvError::Disconnected {
+                            error!("Control channel disconnected");
+                            self.running = false;
+                        }
+                        break;
+                    }
+                }
+            }
+            if !self.running {
+                break;
+            }
+
+            if let Ok(msg) = self.data_receiver.recv() {
+                self.base.notify(msg);
+            } else {
+                error!("Data channel disconnected");
             }
         }
         info!("Simple Executor has stopped");
@@ -458,7 +492,7 @@ impl SimpleExecutor {
             ControlMsg::Subscribe(m) => self.base.subscribe(m),
             ControlMsg::Unsubscribe(m) => self.base.unsubscribe(m),
             _ => {
-                error!("Unexpected Message");
+                error!("Unexpected DataMsg");
             }
         }
     }
@@ -466,27 +500,36 @@ impl SimpleExecutor {
 
 pub struct TokioExecutor {
     base: ExecutorBase<dyn SubscriberAsync>,
-    receiver: TokioReceiver<Message>,
     runtime: Option<tokio::runtime::Runtime>,
     handle: tokio::runtime::Handle,
-    _sender: TokioSender<Message>,
+    data_receiver: TokioReceiver<DataMsg>,
+    _data_sender: TokioSender<DataMsg>,
+    control_receiver: TokioReceiver<ControlMsg>,
+    _control_sender: TokioSender<ControlMsg>,
     running: bool,
 }
 
 impl TokioExecutor {
     pub fn new(router: &Arc<Router>) -> Self {
-        let (sender, receiver) = tokio::sync::mpsc::channel::<Message>(100);
+        let (data_sender, data_receiver) = tokio::sync::mpsc::channel::<DataMsg>(100);
+        let (control_sender, control_receiver) = tokio::sync::mpsc::channel::<ControlMsg>(100);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let handle = runtime.handle().clone();
         TokioExecutor {
-            base: ExecutorBase::<dyn SubscriberAsync>::new(router, Sender::from_tokio(&sender)),
-            receiver,
+            base: ExecutorBase::<dyn SubscriberAsync>::new(
+                      router, 
+                      Sender::from_tokio(&data_sender),
+                      Sender::from_tokio(&control_sender),
+            ),
             runtime: Some(runtime),
             handle,
-            _sender: sender,
+            data_receiver,
+            _data_sender: data_sender,
+            control_receiver,
+            _control_sender: control_sender,
             running: false,
         }
     }
@@ -499,27 +542,45 @@ impl TokioExecutor {
         &self.handle
     }
 
+    async fn do_run(&mut self) {
+        while self.running {
+            loop {
+                match self.control_receiver.try_recv() {
+                    Ok(m) => {
+                        self.process_internal(m);
+                    }
+                    Err(e) => {
+                        if e == TokioTryRecvError::Disconnected {
+                            error!("Control channel disconnected");
+                            self.running = false;
+                        }
+                        break;
+                    }
+                }
+            }
+            if !self.running {
+                break;
+            }
+            if let Some(msg) = self.data_receiver.recv().await {
+                self.base.notify(msg).await;
+            } else {
+                error!("Data channel disconnected");
+            }
+        }
+    }
+
     pub fn run(mut self, startup: impl AsyncFn()) {
         info!("Tokio Executor has started");
-        let local = tokio::task::LocalSet::new();
+
         self.running = true;
+        let local = tokio::task::LocalSet::new();
         let rt = self.runtime.take().unwrap();
-        rt.block_on(async {
+        rt.block_on(async move {
             startup().await;
-            local
-                .run_until(async move {
-                    while self.running {
-                        if let Some(msg) = self.receiver.recv().await {
-                            match msg {
-                                Message::Data(dm) => self.base.notify(dm).await,
-                                Message::Control(cm) => self.process_internal(cm),
-                            }
-                        }
-                    }
-                })
-                .await;
+            local.run_until(async move {
+                self.do_run().await;
+            }).await;
         });
-        //need to start tokio
         info!("Tokio Executor has stopped");
     }
 
@@ -529,7 +590,7 @@ impl TokioExecutor {
             ControlMsg::SubscribeAsync(m) => self.base.subscribe(m),
             ControlMsg::Unsubscribe(m) => self.base.unsubscribe(m),
             _ => {
-                error!("unexpected Message");
+                error!("unexpected DataMsg");
             }
         }
     }
