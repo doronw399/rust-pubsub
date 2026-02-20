@@ -127,7 +127,7 @@ pub struct MyMessage {
 
 struct MySubscriberAsync {
     shared: Arc<Mutex<i32>>,
-    exec_proxy : pubsub::AsyncExecutorProxy,
+    exec_proxy: pubsub::AsyncExecutorProxy,
 }
 
 #[async_trait(?Send)]
@@ -155,8 +155,7 @@ fn simple() {
             shared: shared.clone(),
         });
         exec_proxy
-            .subscribe(sub, vec![TypeId::of::<MyMessage>(), 
-                TypeId::of::<Stop>()])
+            .subscribe(sub, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()])
             .await;
         router.publish_async(MyMessage { num: NUM }).await;
         router.publish_async(Stop()).await;
@@ -179,7 +178,7 @@ impl MySubscriberDelete {
         Box::new(MySubscriberDelete {
             exec_proxy,
             shared,
-            handle: None
+            handle: None,
         })
     }
 }
@@ -195,7 +194,7 @@ impl pubsub::SubscriberAsync for MySubscriberDelete {
             println!("MySubscriberDelete received Unsubscibe");
         }
     }
-    fn set_handle(&mut self, handle : pubsub::Handle) {
+    fn set_handle(&mut self, handle: pubsub::Handle) {
         self.handle = Some(handle);
     }
 }
@@ -215,27 +214,25 @@ fn threaded_remove() {
     let routert = router.clone();
     let sem = Arc::new(tokio::sync::Semaphore::new(0));
     let sem_t = sem.clone();
-        
+
     let join = thread::spawn(move || {
         let executor = pubsub::TokioExecutor::new(&routert);
         let exec_proxy = executor.get_proxy();
-        executor.run( async ||{
-            let sub2d = MySubscriberDelete::new(
-                exec_proxy.clone(),
-                shared2dt.clone(),
-            );
-            exec_proxy.subscribe(sub2d, vec![
-                TypeId::of::<MyMessage>(),
-                TypeId::of::<Delete>(),
-            ]).await;
+        executor.run(async || {
+            let sub2d = MySubscriberDelete::new(exec_proxy.clone(), shared2dt.clone());
+            exec_proxy
+                .subscribe(
+                    sub2d,
+                    vec![TypeId::of::<MyMessage>(), TypeId::of::<Delete>()],
+                )
+                .await;
             let sub2 = Box::new(MySubscriberAsync {
                 exec_proxy: exec_proxy.clone(),
                 shared: shared2t.clone(),
             });
-            exec_proxy.subscribe(sub2, vec![
-                TypeId::of::<MyMessage>(),
-                TypeId::of::<Stop>(),
-            ]).await;
+            exec_proxy
+                .subscribe(sub2, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()])
+                .await;
             println!("Got to semaphore");
             let _permit = sem_t.acquire().await.unwrap();
             println!("After semaphore");
@@ -243,26 +240,24 @@ fn threaded_remove() {
         println!("Finished thread");
     });
 
-    const DNUM : i32 = 98;
+    const DNUM: i32 = 98;
     let executor = pubsub::TokioExecutor::new(&router);
     let exec_proxy = executor.get_proxy();
     executor.run(async || {
-        let sub1d = MySubscriberDelete::new(
-            exec_proxy.clone(),
-            shared1d.clone(),
-        );
-        exec_proxy.subscribe(sub1d, vec![
-            TypeId::of::<MyMessage>(),
-            TypeId::of::<Delete>()
-        ]).await;
+        let sub1d = MySubscriberDelete::new(exec_proxy.clone(), shared1d.clone());
+        exec_proxy
+            .subscribe(
+                sub1d,
+                vec![TypeId::of::<MyMessage>(), TypeId::of::<Delete>()],
+            )
+            .await;
         let sub1 = Box::new(MySubscriberAsync {
             exec_proxy: exec_proxy.clone(),
             shared: shared1.clone(),
         });
-        exec_proxy.subscribe(sub1, vec![
-            TypeId::of::<MyMessage>(),
-            TypeId::of::<Stop>()
-        ]).await;
+        exec_proxy
+            .subscribe(sub1, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()])
+            .await;
         router.publish_async(MyMessage { num: NUM }).await;
         router.publish_async(Delete()).await;
         router.publish_async(MyMessage { num: DNUM }).await;

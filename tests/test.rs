@@ -37,10 +37,7 @@ fn simple() {
         exec_proxy: exec_proxy.clone(),
         shared: shared.clone(),
     });
-    exec_proxy.subscribe(sub, vec![
-        TypeId::of::<MyMessage>(),
-        TypeId::of::<Stop>()
-    ]);
+    exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()]);
     router.publish(MyMessage { num: NUM });
     router.publish(Stop());
     executor.run();
@@ -57,10 +54,7 @@ fn threaded() {
         exec_proxy: exec_proxy.clone(),
         shared: shared.clone(),
     });
-    exec_proxy.subscribe(sub, vec![
-        TypeId::of::<MyMessage>(),
-        TypeId::of::<Stop>()
-    ]);
+    exec_proxy.subscribe(sub, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()]);
     let join = thread::spawn(move || {
         router.publish(MyMessage { num: NUM });
         router.publish(Stop());
@@ -85,18 +79,12 @@ fn threaded_fan() {
         exec_proxy: exec_proxy.clone(),
         shared: shared11.clone(),
     });
-    exec_proxy.subscribe(sub11, vec![
-        TypeId::of::<MyMessage>(),
-        TypeId::of::<Stop>()
-    ]);
+    exec_proxy.subscribe(sub11, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()]);
     let sub12 = Box::new(MySubscriber {
         exec_proxy: exec_proxy.clone(),
         shared: shared12.clone(),
     });
-    exec_proxy.subscribe(sub12, vec![
-        TypeId::of::<MyMessage>(),
-        TypeId::of::<Stop>()
-    ]);
+    exec_proxy.subscribe(sub12, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()]);
     let join = {
         let mut executor = pubsub::SimpleExecutor::new(&router);
         let exec_proxy = executor.get_proxy();
@@ -105,19 +93,13 @@ fn threaded_fan() {
             exec_proxy: exec_proxy.clone(),
             shared: shared21.clone(),
         });
-        exec_proxy.subscribe(sub21, vec![
-            TypeId::of::<MyMessage>(),
-            TypeId::of::<Stop>()
-        ]);
+        exec_proxy.subscribe(sub21, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()]);
         let sub22 = Box::new(MySubscriber {
             exec_proxy: exec_proxy.clone(),
             shared: shared22.clone(),
         });
-        exec_proxy.subscribe(sub22, vec![
-            TypeId::of::<MyMessage>(),
-            TypeId::of::<Stop>()
-        ]);
-        
+        exec_proxy.subscribe(sub22, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()]);
+
         let join = thread::spawn(move || {
             executor.run();
             println!("Finished thread");
@@ -148,7 +130,7 @@ impl MySubscriberDelete {
         Box::new(MySubscriberDelete {
             exec_proxy,
             shared,
-            handle: None
+            handle: None,
         })
     }
 }
@@ -163,7 +145,7 @@ impl pubsub::Subscriber for MySubscriberDelete {
             println!("MySubscriberDelete received Unsubscibe");
         }
     }
-    fn set_handle(&mut self, handle : pubsub::Handle) {
+    fn set_handle(&mut self, handle: pubsub::Handle) {
         self.handle = Some(handle);
     }
 }
@@ -180,50 +162,38 @@ fn threaded_remove() {
     let mut executor = pubsub::SimpleExecutor::new(&router);
     let exec_proxy = executor.get_proxy();
 
-    let sub1d = MySubscriberDelete::new(
-        exec_proxy.clone(),
-        shared1d.clone(),
+    let sub1d = MySubscriberDelete::new(exec_proxy.clone(), shared1d.clone());
+    exec_proxy.subscribe(
+        sub1d,
+        vec![TypeId::of::<MyMessage>(), TypeId::of::<Delete>()],
     );
-    exec_proxy.subscribe(sub1d, vec![
-        TypeId::of::<MyMessage>(),
-        TypeId::of::<Delete>()
-    ]);
     let sub1 = Box::new(MySubscriber {
         exec_proxy: exec_proxy.clone(),
         shared: shared1.clone(),
     });
-    exec_proxy.subscribe(sub1, vec![
-        TypeId::of::<MyMessage>(),
-        TypeId::of::<Stop>()
-    ]);
+    exec_proxy.subscribe(sub1, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()]);
     let join = {
         let mut executor = pubsub::SimpleExecutor::new(&router);
         let exec_proxy = executor.get_proxy();
 
-        let sub2d = MySubscriberDelete::new(
-            exec_proxy.clone(),
-            shared2d.clone(),
+        let sub2d = MySubscriberDelete::new(exec_proxy.clone(), shared2d.clone());
+        exec_proxy.subscribe(
+            sub2d,
+            vec![TypeId::of::<MyMessage>(), TypeId::of::<Delete>()],
         );
-        exec_proxy.subscribe(sub2d, vec![
-            TypeId::of::<MyMessage>(),
-            TypeId::of::<Delete>(),
-        ]);
         let sub2 = Box::new(MySubscriber {
             exec_proxy: exec_proxy.clone(),
             shared: shared2.clone(),
         });
-        exec_proxy.subscribe(sub2, vec![
-            TypeId::of::<MyMessage>(),
-            TypeId::of::<Stop>(),
-        ]);
-        
+        exec_proxy.subscribe(sub2, vec![TypeId::of::<MyMessage>(), TypeId::of::<Stop>()]);
+
         let join = thread::spawn(move || {
             executor.run();
             println!("Finished thread");
         });
         join
     };
-    const DNUM : i32 = 98;
+    const DNUM: i32 = 98;
     router.publish(MyMessage { num: NUM });
     router.publish(Delete());
     router.publish(MyMessage { num: DNUM });
