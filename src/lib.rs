@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver as StdMsgReceiver;
-use std::sync::mpsc::Sender as StdMsgSender;
+use std::sync::mpsc::SyncSender as StdMsgSender;
 use std::sync::mpsc::TryRecvError as StdTryRecvError;
 use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::mpsc::Receiver as TokioReceiver;
@@ -48,6 +48,8 @@ use tokio::sync::mpsc::WeakSender as TokioWeakSender;
 pub type Error = Box<dyn std::error::Error>;
 
 type StdWeakSender<T> = Weak<StdMsgSender<T>>;
+
+const CHANNEL_SIZE : usize = 100;
 
 ///This is the trait that the user needs to receive
 ///for their synchronous module. It will need to subscribe
@@ -176,7 +178,9 @@ impl<M> PartialEq for Sender<M> {
 
 ///Responsible for routing all application messages
 pub struct Router {
-    senders: RwLock<BTreeMap<TypeId, Vec<Sender<DataMsg>>>>,
+    senders: RwLock<BTreeMap<TypeId, Arc<Vec<Sender<DataMsg>>>>>,
+    //the Arc is used only for publishing to ensure we don't copy
+    //the data unnecessarily
 }
 
 impl Router {
@@ -193,13 +197,15 @@ impl Router {
         let mut guard = self.senders.write().unwrap();
         let s = guard.entry(msg_type).or_default();
         if !s.contains(&sender) {
-            s.push(sender);
+            debug_assert_eq!(Arc::strong_count(s), 1);
+            Arc::make_mut(s).push(sender);
         }
     }
     fn unsubscribe(&self, msg_type: &TypeId, sender: &Sender<DataMsg>) {
         let mut guard = self.senders.write().unwrap();
         let del = if let Some(s) = guard.get_mut(msg_type) {
-            s.retain(|item| item != sender);
+            debug_assert_eq!(Arc::strong_count(s), 1);
+            Arc::make_mut(s).retain(|item| item != sender);
             s.is_empty()
         } else {
             false
@@ -212,7 +218,8 @@ impl Router {
     fn remove_sender(&self, sender: &Sender<DataMsg>) {
         let mut guard = self.senders.write().unwrap();
         for (_msg_type, senders) in guard.iter_mut() {
-            senders.retain(|item| item != sender)
+            debug_assert_eq!(Arc::strong_count(senders), 1);
+            Arc::make_mut(senders).retain(|item| item != sender)
         }
         guard.retain(|_key, value| !value.is_empty());
     }
@@ -222,14 +229,14 @@ impl Router {
     ///Can only be used outside an async context
     pub fn publish_msg(&self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
-        let mut senders = Vec::<Sender<DataMsg>>::new();
+        let mut senders = Arc::new(Vec::<Sender<DataMsg>>::new());
         {
             let guard = self.senders.read().unwrap();
             if let Some(s) = guard.get(&msg_type) {
                 senders = s.clone();
             }
         }
-        for s in senders {
+        for s in senders.iter() {
             s.send_msg(msg.clone())
                 .unwrap_or_else(|e| error!("Error sending data {}", e))
         }
@@ -253,14 +260,14 @@ impl Router {
     ///Can only be used in an async context
     pub async fn publish_msg_async(&self, msg: DataMsg) {
         let msg_type = (*msg).type_id();
-        let mut senders = Vec::<Sender<DataMsg>>::new();
+        let mut senders = Arc::new(Vec::<Sender<DataMsg>>::new());
         {
             let guard = self.senders.read().unwrap();
             if let Some(s) = guard.get(&msg_type) {
                 senders = s.clone();
             }
         }
-        for s in senders {
+        for s in senders.iter() {
             s.send_msg_async(msg.clone())
                 .await
                 .unwrap_or_else(|e| error!("Error sending data {}", e))
@@ -523,8 +530,10 @@ pub struct SimpleExecutor {
 
 impl SimpleExecutor {
     pub fn new(router: &Arc<Router>) -> Self {
-        let (data_sender, data_receiver) = std::sync::mpsc::channel::<DataMsg>();
-        let (control_sender, control_receiver) = std::sync::mpsc::channel::<ControlMsg>();
+        let (data_sender, data_receiver) = 
+                    std::sync::mpsc::sync_channel::<DataMsg>(CHANNEL_SIZE);
+        let (control_sender, control_receiver) = 
+                    std::sync::mpsc::sync_channel::<ControlMsg>(CHANNEL_SIZE);
         let arc_data_sender = Arc::new(data_sender);
         let arc_control_sender = Arc::new(control_sender);
         SimpleExecutor {
@@ -608,8 +617,10 @@ pub struct TokioExecutor {
 
 impl TokioExecutor {
     pub fn new(router: &Arc<Router>) -> Self {
-        let (data_sender, data_receiver) = tokio::sync::mpsc::channel::<DataMsg>(100);
-        let (control_sender, control_receiver) = tokio::sync::mpsc::channel::<ControlMsg>(100);
+        let (data_sender, data_receiver) = 
+                    tokio::sync::mpsc::channel::<DataMsg>(CHANNEL_SIZE);
+        let (control_sender, control_receiver) = 
+                    tokio::sync::mpsc::channel::<ControlMsg>(CHANNEL_SIZE);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
