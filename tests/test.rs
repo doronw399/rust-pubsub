@@ -1,3 +1,5 @@
+//Copyright Doron Wloschowsky 2026
+
 use std::any::TypeId;
 use std::sync::{Arc, Mutex};
 use std::thread;
