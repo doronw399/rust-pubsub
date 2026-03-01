@@ -38,18 +38,16 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver as StdMsgReceiver;
-use std::sync::mpsc::SyncSender as StdMsgSender;
+use std::sync::mpsc::Sender as StdMsgSender;
 use std::sync::mpsc::TryRecvError as StdTryRecvError;
 use std::sync::{Arc, RwLock, Weak};
-use tokio::sync::mpsc::Receiver as TokioReceiver;
-use tokio::sync::mpsc::Sender as TokioSender;
-use tokio::sync::mpsc::WeakSender as TokioWeakSender;
+use tokio::sync::mpsc::UnboundedReceiver as TokioReceiver;
+use tokio::sync::mpsc::UnboundedSender as TokioSender;
+use tokio::sync::mpsc::WeakUnboundedSender as TokioWeakSender;
 
 pub type Error = Box<dyn std::error::Error>;
 
 type StdWeakSender<T> = Weak<StdMsgSender<T>>;
-
-const CHANNEL_SIZE : usize = 100;
 
 ///This is the trait that the user needs to receive
 ///for their synchronous module. It will need to subscribe
@@ -110,9 +108,6 @@ impl<M: 'static> Sender<M> {
     }
 
     fn send_msg(&self, msg: M) -> Result<(), Error> {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            panic!("send_msg must be called from an async context");
-        }
         match self {
             Self::Std(s) => {
                 if let Some(inner) = s.upgrade() {
@@ -124,27 +119,7 @@ impl<M: 'static> Sender<M> {
             }
             Self::Tokio(s) => {
                 if let Some(inner) = s.upgrade() {
-                    inner.blocking_send(msg).map_err(|e| Box::new(e) as Error)
-                } else {
-                    debug!("Tokio ExecutorBase deleted");
-                    Result::Ok(())
-                }
-            }
-        }
-    }
-    async fn send_msg_async(&self, msg: M) -> Result<(), Error> {
-        match self {
-            Self::Std(s) => {
-                if let Some(inner) = s.upgrade() {
                     inner.send(msg).map_err(|e| Box::new(e) as Error)
-                } else {
-                    debug!("Std ExecutorBase deleted");
-                    Result::Ok(())
-                }
-            }
-            Self::Tokio(s) => {
-                if let Some(inner) = s.upgrade() {
-                    inner.send(msg).await.map_err(|e| Box::new(e) as Error)
                 } else {
                     debug!("Tokio ExecutorBase deleted");
                     Result::Ok(())
@@ -268,8 +243,7 @@ impl Router {
             }
         }
         for s in senders.iter() {
-            s.send_msg_async(msg.clone())
-                .await
+            s.send_msg(msg.clone())
                 .unwrap_or_else(|e| error!("Error sending data {}", e))
         }
     }
@@ -388,24 +362,21 @@ impl ExecutorProxy<dyn SubscriberAsync> {
             msg_types,
         });
         self.control_sender
-            .send_msg_async(msg)
-            .await
+            .send_msg(msg)
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
         handle
     }
     ///Stops the executor and abandons queued messages
     pub async fn stop(&self) {
         self.control_sender
-            .send_msg_async(ControlMsg::Stop)
-            .await
+            .send_msg(ControlMsg::Stop)
             .unwrap_or_else(|_| error!("Error sending Stop"));
     }
     ///Unsubscribes a subscriber from the executor
     pub async fn unsubscribe(&self, handle: Handle) {
         let msg = ControlMsg::Unsubscribe(ExecMsgUnsubscribe { handle });
         self.control_sender
-            .send_msg_async(msg)
-            .await
+            .send_msg(msg)
             .unwrap_or_else(|_| error!("Error sending AddSubscriber"));
     }
 }
@@ -531,9 +502,9 @@ pub struct SimpleExecutor {
 impl SimpleExecutor {
     pub fn new(router: &Arc<Router>) -> Self {
         let (data_sender, data_receiver) = 
-                    std::sync::mpsc::sync_channel::<DataMsg>(CHANNEL_SIZE);
+                    std::sync::mpsc::channel::<DataMsg>();
         let (control_sender, control_receiver) = 
-                    std::sync::mpsc::sync_channel::<ControlMsg>(CHANNEL_SIZE);
+                    std::sync::mpsc::channel::<ControlMsg>();
         let arc_data_sender = Arc::new(data_sender);
         let arc_control_sender = Arc::new(control_sender);
         SimpleExecutor {
@@ -618,9 +589,9 @@ pub struct TokioExecutor {
 impl TokioExecutor {
     pub fn new(router: &Arc<Router>) -> Self {
         let (data_sender, data_receiver) = 
-                    tokio::sync::mpsc::channel::<DataMsg>(CHANNEL_SIZE);
+                    tokio::sync::mpsc::unbounded_channel::<DataMsg>();
         let (control_sender, control_receiver) = 
-                    tokio::sync::mpsc::channel::<ControlMsg>(CHANNEL_SIZE);
+                    tokio::sync::mpsc::unbounded_channel::<ControlMsg>();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
