@@ -1,4 +1,4 @@
-# Concurrency Model
+# Rust-Pubsub
 
 ## Overview
 
