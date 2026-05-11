@@ -65,7 +65,7 @@ This preserves:
 
 Within a single executor:
 
-- Messages are processed in FIFO order.
+- Messages are processed First In First Out.
 - For a given message type, subscribers are invoked in subscription order.
 
 No ordering guarantees are made across different executors.
@@ -141,7 +141,7 @@ Unlike traditional actor systems:
 - Subscribers share a thread and are scheduled sequentially, but the framework
   does not enforce strict actor-style state isolation. Modules may share state
 if desired.
-- There is no enforced isolation between subscriberss
+- There is no enforced isolation between subscribers
 - The Router enables cross-executor message routing without requiring explicit
   actor addresses.
 
